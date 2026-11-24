@@ -45,6 +45,17 @@ function report = cleanFolder(folder, pattern, maxAgeDays, maxBytes, maxFiles, n
 end
 
 function running = isProcessRunning(processId)
+    if ~isscalar(processId) || processId <= 0
+        running = false;
+        return;
+    end
+    if ~ispc
+        % Signal 0 only asks whether the process exists. Only "No such process" counts as finished;
+        % a permission error or a failed probe keeps the log.
+        [~, output] = system(sprintf('/bin/sh -c ''LC_ALL=C kill -0 %d 2>&1''', processId));
+        running = ~contains(output, 'No such process');
+        return;
+    end
     try
         System.Diagnostics.Process.GetProcessById(processId);
         running = true;

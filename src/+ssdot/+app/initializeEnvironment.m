@@ -16,6 +16,10 @@ function environment = initializeEnvironment(root)
     if isempty(which('tcdf'))
         addpath(fullfile(root, 'external', 'compat', 'statistics'));
     end
+    % writelines and clim arrived in R2022a; older releases use stand-ins.
+    if isempty(which('writelines')) || isempty(which('clim'))
+        addpath(fullfile(root, 'external', 'compat', 'r2022a'));
+    end
 
     dataRoot = string(getenv('SSDOT_DATA_ROOT'));
     if strlength(dataRoot) == 0

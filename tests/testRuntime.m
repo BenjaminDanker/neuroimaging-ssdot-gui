@@ -3,7 +3,12 @@ function tests = testRuntime()
 end
 
 function setupOnce(~)
-    addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))), 'src'));
+    root = fileparts(fileparts(mfilename('fullpath')));
+    addpath(fullfile(root, 'src'));
+    % Only the R2022a stand-ins; application startup would clean the real results folder.
+    if isempty(which('writelines'))
+        addpath(fullfile(root, 'external', 'compat', 'r2022a'));
+    end
 end
 
 function testBoundedPreparationAndChangedFiles(t)

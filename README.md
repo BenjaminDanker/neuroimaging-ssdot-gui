@@ -29,8 +29,9 @@ main          % open the app
 
 | Need | For |
 | --- | --- |
-| MATLAB R2026b | Everything (the documented runtime) |
+| MATLAB R2026b | Everything (the documented runtime); R2021a also runs the tests, with two stand-ins |
 | Signal Processing Toolbox | Filtering and motion correction |
+| Curve Fitting Toolbox | Spline motion correction (`csaps`) |
 | Parallel Computing Toolbox *(optional)* | GPU reconstruction and parallel Homer3 processing |
 | A compatible GPU *(optional)* | GPU reconstruction; CPU is the default |
 | Statistics and Machine Learning Toolbox *(optional)* | Nothing: without it, an exact stand-in supplies the `tcdf` that Homer3's GLM uses |
@@ -527,6 +528,7 @@ neuroimaging-ssdot-gui/
 | [external/homer3](external/homer3) | Stock [Homer3](https://github.com/BUNPC/Homer3) v1.87.0: `DataTree` (data classes), `FuncRegistry/UserFunctions` (processing functions), `Utils`. No GUIs or sample data. | `+homer`, `+io` |
 | [external/legacy](external/legacy) | What Homer3 lacks: `convertProbe2SD` and `sd_data/` (AtlasViewer probe format), `hmrConc2OD` and `hmrImageReconConc` (Homer2-era image reconstruction), `plot_HRF_vs_cnr*` (paper plots) | `+io/atlasProbe`, simulation, research |
 | [external/compat/statistics](external/compat/statistics) | `tcdf`, added only when the Statistics Toolbox is missing | Homer3's GLM |
+| [external/compat/r2022a](external/compat/r2022a) | `writelines` and `clim`, added only before R2022a | Homer3 configuration files, map color scales |
 
 ### `research`: scripts run by hand
 
