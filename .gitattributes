@@ -13,3 +13,5 @@ research/compat/*.m text eol=lf
 /.editorconfig text eol=lf
 /.gitignore text eol=lf
 /.gitattributes text eol=lf
+# Third-party code is kept byte-for-byte (the benchmark pins Homer3 file hashes).
+external/** -text
