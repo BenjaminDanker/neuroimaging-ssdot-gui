@@ -473,7 +473,7 @@ neuroimaging-ssdot-gui/
 | **Temporal design and observations** | |
 | [buildTemporalBasis.m](src/+ssdot/+recon/buildTemporalBasis.m), [constructBasisFunctions.m](src/+ssdot/+recon/constructBasisFunctions.m), [constructTemporalDesign.m](src/+ssdot/+recon/constructTemporalDesign.m), [buildTemporalMatrix.m](src/+ssdot/+recon/buildTemporalMatrix.m) | Homer GLM basis functions convolved with onsets |
 | [buildObservations.m](src/+ssdot/+recon/buildObservations.m), [buildDriftMatrix.m](src/+ssdot/+recon/buildDriftMatrix.m) | OD with short-separation and drift regressors |
-| [intensityToOd.m](src/+ssdot/+recon/intensityToOd.m), [activeMeasurements.m](src/+ssdot/+recon/activeMeasurements.m), [validateMeasurementLayout.m](src/+ssdot/+recon/validateMeasurementLayout.m), [measurementPrecision.m](src/+ssdot/+recon/measurementPrecision.m) | OD, channel masks, wavelength layout, noise weights |
+| [activeMeasurements.m](src/+ssdot/+recon/activeMeasurements.m), [validateMeasurementLayout.m](src/+ssdot/+recon/validateMeasurementLayout.m), [measurementPrecision.m](src/+ssdot/+recon/measurementPrecision.m) | OD, channel masks, wavelength layout, noise weights |
 | **Solver** | |
 | [reconstructImage.m](src/+ssdot/+recon/reconstructImage.m) | Entry point: solve, verify, project |
 | [factorDesign.m](src/+ssdot/+recon/factorDesign.m), [applyFactorizedDesign.m](src/+ssdot/+recon/applyFactorizedDesign.m) | The design kept factored, and applied without forming it |
