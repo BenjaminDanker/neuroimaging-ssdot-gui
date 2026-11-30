@@ -55,8 +55,14 @@ function diagnostics = verifyOriginalSpace(factors, observations, system, b, nor
     prediction = ssdot.recon.applyFactorizedDesign(factors, observations, b(:), false);
     residual = prediction - observations.response;
 
-    penalties = [diagnostics.imagePenalty*ones(factors.imageColumns, 1); ...
-        diagnostics.nuisancePenalty*ones(numel(b) - factors.imageColumns, 1)];
+    % The image penalty is a scalar, or one value per image column for block scaling.
+    imagePenalty = diagnostics.imagePenalty;
+    if isscalar(imagePenalty)
+        imagePenalty = imagePenalty*ones(factors.imageColumns, 1);
+    end
+    nuisanceColumns = numel(b) - factors.imageColumns;
+    penalties = [imagePenalty; diagnostics.nuisancePenalty*ones(nuisanceColumns, 1)];
+
     if config.regularization == 3
         % Truncated SVD does not solve the penalized normal equations; only its objective is compared.
         penalties(:) = 0;

@@ -5,6 +5,8 @@ function diagnostic = diagnoseModels(prepared, result, options, folder, progress
     observations = prepared.observations;
     assert(config.regularization == 1 && config.beta == 0 && config.alpha > 0, 'SSDOT:ValidationConfiguration', ...
         'This diagnostic protocol requires standard positive-alpha, beta-zero Research settings.');
+    assert(~isfield(config, 'penaltyScaling') || string(config.penaltyScaling) == "image", ...
+        'SSDOT:ValidationConfiguration', 'This diagnostic protocol requires the single image penalty.');
 
     progress("Compressing diagnostic design", 0, 1);
     factors = ssdot.recon.factorDesign(model, 'cpu');

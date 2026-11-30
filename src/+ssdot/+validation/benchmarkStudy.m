@@ -2,7 +2,7 @@ function benchmark = benchmarkStudy(options, manifest, progress)
     %BENCHMARKSTUDY One verified independent geometry, two distinct methods.
     loaded = load(manifest.derivedMat, 'bundle');
     bundle = loaded.bundle;
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     folder = fullfile(options.outputFolder, 'benchmark');
     if ~isfolder(folder)
         mkdir(folder);

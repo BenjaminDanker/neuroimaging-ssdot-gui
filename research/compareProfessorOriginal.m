@@ -30,7 +30,7 @@ end
 
 %% Current model for the first ST001 recording
 data = ssdot.validation.loadSt001(fullfile(root, 'datasets', 'ST001'), @(~, ~, ~) []);
-cfg = ssdot.app.defaultConfig();
+cfg = ssdot.app.paperConfig();
 p = ssdot.validation.prepareModel(data.records(1).recording, data.rawModel, data.atlas, cfg, @(~, ~, ~) []);
 S = p.sensitivity;
 G = p.model.spatialBasis;

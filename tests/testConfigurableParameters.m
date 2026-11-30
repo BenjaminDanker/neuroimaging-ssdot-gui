@@ -25,6 +25,28 @@ function testOlderConfigurationsAreCompletedWithPreviousBehaviour(t)
     completed = ssdot.app.completeConfig(old);
     verifyEqual(t, completed.alpha, 0.05);
     verifyEqual(t, rmfield(completed, 'alpha'), rmfield(ssdot.app.defaultConfig(), 'alpha'));
+
+    % A configuration saved before penalty scaling existed keeps the paper's single image penalty.
+    older = rmfield(ssdot.app.defaultConfig(), 'penaltyScaling');
+    verifyEqual(t, ssdot.app.completeConfig(older).penaltyScaling, "image");
+end
+
+function testPenaltyScalingDefaultsToBlockAndIsValidated(t)
+    % Adopted improvements are on by default; paperConfig keeps the paper's single image penalty.
+    verifyEqual(t, ssdot.app.paperConfig().penaltyScaling, "image");
+    ssdot.app.validateConfig(ssdot.app.paperConfig());
+    config = ssdot.app.defaultConfig();
+    verifyEqual(t, config.penaltyScaling, "block");
+    ssdot.app.validateConfig(config);
+
+    config.penaltyScaling = "block";
+    ssdot.app.validateConfig(config);
+    config.regularization = 3;
+    verifyError(t, @() ssdot.app.validateConfig(config), 'SSDOT:PenaltyScaling');
+
+    config = ssdot.app.defaultConfig();
+    config.penaltyScaling = "brain";
+    verifyError(t, @() ssdot.app.validateConfig(config), 'SSDOT:PenaltyScaling');
 end
 
 function testSeparateScalpMaskThreshold(t)

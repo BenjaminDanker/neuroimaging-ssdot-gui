@@ -65,6 +65,64 @@ function testLegacySinglePenaltyAndZeroAlpha(t)
     end
 end
 
+function testPenaltyScalingImageIsUnchanged(t)
+    [model, observations, config] = fixture();
+    for mode = [1 2]
+        config.regularization = mode;
+        explicit = config;
+        explicit.penaltyScaling = 'image';
+        withField = ssdot.recon.reconstructImage(model, observations, explicit);
+        withoutField = ssdot.recon.reconstructImage(model, observations, rmfield(config, 'penaltyScaling'));
+        verifyEqual(t, withField.coefficients, withoutField.coefficients);
+        verifyEqual(t, withField.hbo, withoutField.hbo);
+        verifyEqual(t, withField.solverDiagnostics.imagePenalty, withoutField.solverDiagnostics.imagePenalty);
+    end
+end
+
+function testBlockPenaltyMatchesReferenceSolve(t)
+    [model, observations, config] = fixture();
+    config.penaltyScaling = "block";
+    for mode = [1 2]
+        for beta = [0 0.03]
+            config.regularization = mode;
+            config.beta = beta;
+            optimized = ssdot.recon.reconstructImage(model, observations, config);
+            reference = referenceCoefficients(model, observations, config);
+            difference = norm(optimized.coefficients - reference) / norm(reference);
+            verifyLessThan(t, difference, 1e-10, sprintf('mode %d, beta %g', mode, beta));
+            verifyLessThan(t, optimized.solverDiagnostics.objectiveAgreement, 1e-12);
+            % Brain and scalp image penalties differ, so the two blocks really are penalized separately.
+            verifyNotEqual(t, optimized.solverDiagnostics.imagePenalty(1), ...
+                optimized.solverDiagnostics.imagePenalty(end));
+        end
+    end
+end
+
+function testBlockPenaltyRejectsTruncatedSvd(t)
+    [model, observations, config] = fixture();
+    config.penaltyScaling = "block";
+    config.regularization = 3;
+    verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'SSDOT:PenaltyScaling');
+end
+
+function testBlockPenaltyWithSilentTissueKeepsItsCoefficientsZero(t)
+    [model, observations, config] = fixture();
+    config.penaltyScaling = "block";
+    for name = ["w1_HbO", "w2_HbO", "w1_HbR", "w2_HbR"]
+        model.forwardMatrix.Amatrix_brain.(name) = zeros(size(model.forwardMatrix.Amatrix_brain.(name)));
+    end
+    nBrain = size(model.spatialBasis.G_brain, 1) * ...
+        (size(model.temporalBasis.T_HbO_brain, 2) + size(model.temporalBasis.T_HbR_brain, 2));
+    for beta = [0 0.03]
+        config.beta = beta;
+        result = ssdot.recon.reconstructImage(model, observations, config);
+        verifyTrue(t, all(isfinite(result.coefficients)));
+        % Brain columns have no effect on the data, so their penalized minimizer is exactly zero.
+        verifyEqual(t, result.coefficients(1:nBrain), zeros(1, nBrain));
+        verifyLessThan(t, result.solverDiagnostics.originalNormalResidual, 1e-10);
+    end
+end
+
 function testNoLargeNormalMatrixIsRequired(t)
     [model, observations, config] = fixture();
     config.normalMatrixLimitBytes = 0;
@@ -198,7 +256,7 @@ function [model, observations, config] = fixture()
     recording = struct('time', (1:nSamples)', 'od', randn(nSamples, 2 * nChannels), ...
         'activeMeasurements', {{ones(2 * nChannels, 1)}});
 
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     config.noiseVariance = (1:2 * nChannels)';
     config.alpha = 0.01;
     config.driftOrder = 2;
@@ -220,6 +278,9 @@ function coefficients = referenceCoefficients(model, observations, config)
     H = [expandedDesign(model) full(observations.shortRegressors) full(observations.driftRegressors)];
     y = observations.response(:);
     nImage = size(H, 2) - size(observations.shortRegressors, 2) - size(observations.driftRegressors, 2);
+    % Brain image columns come first: HbO then HbR, each kernels x temporal basis columns.
+    nBrain = size(model.spatialBasis.G_brain, 1) * ...
+        (size(model.temporalBasis.T_HbO_brain, 2) + size(model.temporalBasis.T_HbR_brain, 2));
 
     if config.regularization == 3
         [U, S, V] = svd(H, 'econ');
@@ -239,7 +300,15 @@ function coefficients = referenceCoefficients(model, observations, config)
     if isfield(config, 'beta')
         image = 1:nImage;
         nuisance = nImage + 1:size(H, 2);
-        penalties = [config.alpha * largestEigenvalue(normalMatrix(image, image)) * ones(numel(image), 1); ...
+        if isfield(config, 'penaltyScaling') && string(config.penaltyScaling) == "block"
+            brain = 1:nBrain;
+            scalp = nBrain + 1:nImage;
+            imagePenalties = [config.alpha * largestEigenvalue(normalMatrix(brain, brain)) * ones(nBrain, 1); ...
+                config.alpha * largestEigenvalue(normalMatrix(scalp, scalp)) * ones(nImage - nBrain, 1)];
+        else
+            imagePenalties = config.alpha * largestEigenvalue(normalMatrix(image, image)) * ones(nImage, 1);
+        end
+        penalties = [imagePenalties; ...
             config.beta * largestEigenvalue(normalMatrix(nuisance, nuisance)) * ones(numel(nuisance), 1)];
     else
         penalties = config.alpha * largestEigenvalue(normalMatrix) * ones(size(H, 2), 1);

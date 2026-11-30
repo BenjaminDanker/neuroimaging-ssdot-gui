@@ -20,7 +20,7 @@ addpath(fullfile(reference, 'code'), '-begin');
 
 %% Current sensitivity and temporal basis for the first ST001 recording
 data = ssdot.validation.loadSt001(fullfile(root, 'datasets', 'ST001'), @(~, ~, ~) []);
-cfg = ssdot.app.defaultConfig();
+cfg = ssdot.app.paperConfig();
 cfg.alpha = .01;
 cfg.beta = 0;
 cfg.regularization = 1;

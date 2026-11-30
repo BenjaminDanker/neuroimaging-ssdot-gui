@@ -467,7 +467,7 @@ end
 
 function config = durationBasedConfig()
     % The former GUI's temporal convention: event-duration spreading and HbR tau 0.5 s.
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     config.temporalMode = "durationBased";
     config.temporalParameters = [0.1 3 7 0.5 3 7];
 end

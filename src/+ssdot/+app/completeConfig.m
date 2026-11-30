@@ -9,6 +9,11 @@ function config = completeConfig(config)
     end
 
     defaults = ssdot.app.defaultConfig();
+
+    % Improvements that became defaults later keep the paper's behaviour for configurations saved before them.
+    paperDefaults = ssdot.app.paperConfig();
+    defaults.penaltyScaling = paperDefaults.penaltyScaling;
+
     for name = string(fieldnames(defaults))'
         if ~isfield(config, name)
             config.(name) = defaults.(name);

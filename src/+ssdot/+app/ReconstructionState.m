@@ -74,8 +74,8 @@ classdef ReconstructionState < handle
                 obj.result = [];
             end
 
-            if changed(previous, config, ["alpha", "beta", "regularization", "device", "noiseVariance", ...
-                    "noise_variance", "normalMatrixLimitBytes", "mapTimePoint"])
+            if changed(previous, config, ["alpha", "beta", "regularization", "penaltyScaling", "device", ...
+                    "noiseVariance", "noise_variance", "normalMatrixLimitBytes", "mapTimePoint"])
                 obj.result = [];
             end
         end

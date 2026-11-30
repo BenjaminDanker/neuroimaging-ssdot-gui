@@ -1,54 +1,84 @@
-function [b, normalVector, normalMatrix, diagnostics] = solveCompressed(system, config, progress)
+function [coefficientRow, normalVector, normalMatrix, diagnostics] = solveCompressed(system, config, progress)
     %SOLVECOMPRESSED Same regularization objective using a smaller direct dual system.
-    % Minimizes ||[Hi N]*x - y||^2 + lambda*||x_image||^2 + mu*||x_nuisance||^2 in the compressed
-    % coordinates; regularization 3 is truncated SVD instead. b is a row vector.
+    % Minimizes ||[imageDesign nuisanceDesign]*x - response||^2 + imagePenalty*||x_image||^2
+    % + nuisancePenalty*||x_nuisance||^2 in the compressed coordinates; regularization 3 is truncated SVD
+    % instead. coefficientRow is a row vector.
+    % penaltyScaling "block" replaces the single imagePenalty by one per brain or scalp image column block.
     if nargin < 3 || isempty(progress)
         progress = @(varargin) [];
     end
     device = ssdot.recon.resolveDevice(config.device);
-    Hi = system.image;
-    N = system.nuisance;
-    y = system.response;
-    nImage = size(Hi, 2);
-    nNuisance = size(N, 2);
+
+    blockScaling = isfield(config, 'penaltyScaling') && string(config.penaltyScaling) == "block";
+    if blockScaling
+        assert(config.regularization ~= 3, 'SSDOT:PenaltyScaling', ...
+            'Block penalty scaling is not supported with Truncated SVD. Choose Standard or Noise weighted.');
+        assert(isfield(system, 'brainImageColumns'), 'SSDOT:PenaltyScaling', ...
+            'Block penalty scaling needs the brain image column count from compressDesign.');
+    end
+
+    imageDesign = system.image;
+    nuisanceDesign = system.nuisance;
+    response = system.response;
+    nImage = size(imageDesign, 2);
+    nNuisance = size(nuisanceDesign, 2);
     nColumns = nImage + nNuisance;
 
-    normalVector = [Hi'*y; N'*y];
+    normalVector = [imageDesign'*response; nuisanceDesign'*response];
     normalMatrix = [];
     limit = 64*2^20; % Bytes; larger normal matrices are not retained.
     if isfield(config, 'normalMatrixLimitBytes')
         limit = config.normalMatrixLimitBytes;
     end
     if 8*nColumns^2 <= limit
-        design = [Hi N];
+        design = [imageDesign nuisanceDesign];
         normalMatrix = design'*design;
     end
 
     if strcmp(device, 'gpu')
-        Hi = gpuArray(Hi);
-        N = gpuArray(N);
-        y = gpuArray(y);
+        imageDesign = gpuArray(imageDesign);
+        nuisanceDesign = gpuArray(nuisanceDesign);
+        response = gpuArray(response);
     end
 
     progress("Regularization scale", 0, 0);
-    [imageScale, nuisanceScale, lambda, mu] = penaltyWeights(Hi, N, config);
+    [imageScale, nuisanceScale, imagePenalty, nuisancePenalty] = ...
+        penaltyWeights(imageDesign, nuisanceDesign, config, system);
     if config.regularization == 3
-        [coefficients, dualRows] = truncatedSvdSolve(Hi, N, y, config.alpha, progress);
+        [coefficients, dualRows] = ...
+            truncatedSvdSolve(imageDesign, nuisanceDesign, response, config.alpha, progress);
         penalties = zeros(nColumns, 1);
     else
-        penalties = [lambda*ones(nImage, 1); mu*ones(nNuisance, 1)];
+        % imagePenalty is a scalar, or one value per image column for block scaling.
+        solverImagePenalty = imagePenalty;
+        if blockScaling && config.alpha > 0
+            % Image columns that are exactly zero (a block without sensitivity) have zero coefficients for any
+            % positive penalty. A unit penalty keeps the factorized system definite; imagePenalty is still reported.
+            silentColumns = ~toCpu(any(imageDesign, 1))';
+            solverImagePenalty(silentColumns) = 1;
+        end
+
+        imageColumnPenalties = solverImagePenalty;
+        if isscalar(solverImagePenalty)
+            imageColumnPenalties = solverImagePenalty*ones(nImage, 1);
+        end
+        penalties = [imageColumnPenalties; nuisancePenalty*ones(nNuisance, 1)];
+
         progress("Direct regularized solve", 0, 0);
         % Each branch solves the same penalized problem; they differ in which system is factorized.
-        if lambda == 0
-            [coefficients, dualRows] = normalEquationSolve(Hi, N, y, penalties);
-        elseif mu == 0 && nNuisance > 0
-            [coefficients, dualRows] = nuisanceEliminationSolve(Hi, N, y, lambda, progress);
+        % Zero image penalties (an explicit zero alpha, or a block penalty that underflowed) use the normal
+        % equations, which need no division by the penalty.
+        if any(imageColumnPenalties == 0)
+            [coefficients, dualRows] = normalEquationSolve(imageDesign, nuisanceDesign, response, penalties);
+        elseif nuisancePenalty == 0 && nNuisance > 0
+            [coefficients, dualRows] = nuisanceEliminationSolve(imageDesign, nuisanceDesign, response, ...
+                solverImagePenalty, progress);
         else
-            [coefficients, dualRows] = dualSolve(Hi, N, y, penalties, progress);
+            [coefficients, dualRows] = dualSolve(imageDesign, nuisanceDesign, response, penalties, progress);
         end
     end
     coefficients = toCpu(coefficients);
-    b = coefficients';
+    coefficientRow = coefficients';
 
     % Evaluate the solution with the CPU copies of the compressed system.
     residual = system.image*coefficients(1:nImage) + system.nuisance*coefficients(nImage+1:end) - system.response;
@@ -61,32 +91,51 @@ function [b, normalVector, normalMatrix, diagnostics] = solveCompressed(system, 
         'imageColumns', nImage, 'nuisanceColumns', nNuisance, 'temporalDimensions', system.temporalDimensions, ...
         'subspaceResidual', system.subspaceResidual, ...
         'imageSpectralScale', imageScale, 'nuisanceSpectralScale', nuisanceScale, ...
-        'imagePenalty', lambda, 'nuisancePenalty', mu, ...
+        'imagePenalty', imagePenalty, 'nuisancePenalty', nuisancePenalty, ...
         'normalMatrixRetained', ~isempty(normalMatrix), ...
         'objective', objective, 'relativeNormalResidual', relativeNormalResidual);
     progress("Direct regularized solve", 1, 1);
 end
 
-function [imageScale, nuisanceScale, lambda, mu] = penaltyWeights(Hi, N, config)
+function [imageScale, nuisanceScale, imagePenalty, nuisancePenalty] = penaltyWeights( ...
+        imageDesign, nuisanceDesign, config, system)
     % alpha (and beta) are relative to the largest eigenvalue of the corresponding Gram matrix.
+    % Block scaling uses the brain and scalp image Gram matrices separately, so imagePenalty is then a
+    % column vector with one value per image column (brain columns first); imageScale holds [brain; scalp].
     if config.regularization == 3
         imageScale = 0;
         nuisanceScale = 0;
-        lambda = 0;
-        mu = 0;
-    elseif isfield(config, 'beta')
-        imageScale = spectralScale(Hi);
+        imagePenalty = 0;
+        nuisancePenalty = 0;
+        return
+    end
+
+    % Nuisance penalty: beta times the nuisance Gram scale, or alpha times the joint scale without beta.
+    if isfield(config, 'beta')
         nuisanceScale = 0;
         if config.beta ~= 0
-            nuisanceScale = spectralScale(N);
+            nuisanceScale = spectralScale(nuisanceDesign);
         end
-        lambda = config.alpha*imageScale;
-        mu = config.beta*nuisanceScale;
+        nuisancePenalty = config.beta*nuisanceScale;
     else
-        imageScale = spectralScale([Hi N]);
-        nuisanceScale = imageScale;
-        lambda = config.alpha*imageScale;
-        mu = lambda;
+        nuisanceScale = spectralScale([imageDesign nuisanceDesign]);
+        nuisancePenalty = config.alpha*nuisanceScale;
+    end
+
+    % Image penalty.
+    if isfield(config, 'penaltyScaling') && string(config.penaltyScaling) == "block"
+        brainColumns = system.brainImageColumns;
+        scalpColumns = size(imageDesign, 2) - brainColumns;
+        brainScale = spectralScale(imageDesign(:, 1:brainColumns));
+        scalpScale = spectralScale(imageDesign(:, brainColumns + 1:end));
+        imageScale = [brainScale; scalpScale];
+        imagePenalty = config.alpha*[brainScale*ones(brainColumns, 1); scalpScale*ones(scalpColumns, 1)];
+    elseif isfield(config, 'beta')
+        imageScale = spectralScale(imageDesign);
+        imagePenalty = config.alpha*imageScale;
+    else
+        imageScale = nuisanceScale;
+        imagePenalty = config.alpha*imageScale;
     end
 end
 
@@ -110,34 +159,41 @@ function [coefficients, dualRows] = normalEquationSolve(Hi, N, y, penalties)
     dualRows = nColumns;
 end
 
-function [coefficients, dualRows] = nuisanceEliminationSolve(Hi, N, y, lambda, progress)
+function [coefficients, dualRows] = nuisanceEliminationSolve( ...
+        imageDesign, nuisanceDesign, response, imagePenalty, progress)
     % An orthogonal complement eliminates unpenalized nuisance coefficients exactly.
-    nNuisance = size(N, 2);
-    [Q, R] = qr(N);
+    % imagePenalty is a scalar, or one image penalty per column (block scaling).
+    nNuisance = size(nuisanceDesign, 2);
+    [Q, R] = qr(nuisanceDesign);
     triangular = R(1:nNuisance, :);
-    assert(rcond(toCpu(triangular)) > eps*max(size(N)), 'SSDOT:NuisanceRank', ...
+    assert(rcond(toCpu(triangular)) > eps*max(size(nuisanceDesign)), 'SSDOT:NuisanceRank', ...
         'Nuisance regressors are numerically rank deficient. No rank truncation or penalty change was applied.');
     progress("Nuisance QR complete", 0, 0);
 
     % Image coefficients from the ridge problem projected away from the nuisance span.
-    projected = Q(:, nNuisance+1:end)'*Hi;
-    target = Q(:, nNuisance+1:end)'*y;
+    projected = Q(:, nNuisance+1:end)'*imageDesign;
+    target = Q(:, nNuisance+1:end)'*response;
     if size(projected, 2) < size(projected, 1)
         % Fewer image columns than rows: solve the primal system.
         dualRows = size(projected, 2);
         gram = projected'*projected;
-        gram(1:dualRows+1:end) = gram(1:dualRows+1:end) + lambda;
+        gram(1:dualRows+1:end) = gram(1:dualRows+1:end) + imagePenalty';
         imageCoefficients = positiveSolve(gram, projected'*target, progress);
-    else
+    elseif isscalar(imagePenalty)
+        % One shared penalty: solve the dual system directly.
         dualRows = size(projected, 1);
         gram = projected*projected';
-        gram(1:dualRows+1:end) = gram(1:dualRows+1:end) + lambda;
+        gram(1:dualRows+1:end) = gram(1:dualRows+1:end) + imagePenalty;
         z = positiveSolve(gram, target, progress);
         imageCoefficients = projected'*z;
+    else
+        % Per-column penalties: the scaled dual system has unit penalty (see dualSolve).
+        dualRows = size(projected, 1);
+        [imageCoefficients, ~] = dualSolve(projected, zeros(dualRows, 0), target, imagePenalty, progress);
     end
 
     % Nuisance coefficients by back substitution against the image fit.
-    nuisanceCoefficients = triangular\(Q(:, 1:nNuisance)'*(y - Hi*imageCoefficients));
+    nuisanceCoefficients = triangular\(Q(:, 1:nNuisance)'*(response - imageDesign*imageCoefficients));
     coefficients = [imageCoefficients; nuisanceCoefficients];
 end
 

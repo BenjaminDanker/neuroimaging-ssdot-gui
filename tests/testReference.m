@@ -14,7 +14,7 @@ end
 function testResearchTemporalDesignMatchesPinnedProfessorHomer(t)
     % Captured from the professor's pinned hmrR_GLM_time_basis by research/captureTestFixtures.m.
     professor = t.TestData.professor;
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     verifyEqual(t, config.temporalParameters, professor.config.temporalParameters);
 
     for record = professor.records
@@ -40,7 +40,7 @@ function testDurationBasedReconstructionMatchesCapturedBaseline(t)
     root = t.TestData.root;
     reference = load(fullfile(root, 'tests', 'fixtures', 'st001Baseline.mat')).baseline;
 
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     config.temporalMode = "durationBased";
     config.temporalParameters = [0.1 3 7 0.5 3 7];
     config.brainSamplingThreshold = 120;

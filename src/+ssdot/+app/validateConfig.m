@@ -29,6 +29,12 @@ function validateConfig(config)
     assert(any(string(config.mapTimePoint) == ["hboPeak", "ownPeak"]), 'SSDOT:MapTimePoint', ...
         'Choose the HbO peak or each chromophore''s own peak.');
     assert(ismember(config.regularization, 1:3), 'SSDOT:Regularization', 'Invalid inverse selection.');
+    if isfield(config, 'penaltyScaling')
+        assert(any(string(config.penaltyScaling) == ["image", "block"]), 'SSDOT:PenaltyScaling', ...
+            'Choose image (single image penalty) or block (separate brain and scalp penalties).');
+        assert(~(string(config.penaltyScaling) == "block" && config.regularization == 3), 'SSDOT:PenaltyScaling', ...
+            'Block penalty scaling is not supported with Truncated SVD.');
+    end
     if isfield(config, 'noiseVariance')
         validateattributes(config.noiseVariance, {'numeric'}, {'vector', 'positive', 'finite'}, '', 'noiseVariance');
     end

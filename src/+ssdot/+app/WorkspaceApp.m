@@ -250,7 +250,7 @@ classdef WorkspaceApp < matlab.apps.AppBase
                 if isVectorSetting(name)
                     value = strtrim(sprintf('%.15g ', value));
                 end
-                if strcmp(name, 'mapTimePoint')
+                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling'}))
                     value = char(string(value));
                 end
                 control.Value = value;
@@ -273,10 +273,18 @@ classdef WorkspaceApp < matlab.apps.AppBase
                         continue;
                     end
                 end
-                if strcmp(name, 'mapTimePoint')
+                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling'}))
                     value = string(value);
                 end
                 config.(name) = value;
+            end
+
+            % Truncated SVD has no block form: choosing it switches the penalty scaling back to the single image
+            % penalty (and shows that in the dropdown).
+            if isfield(config, 'regularization') && isfield(config, 'penaltyScaling') && ...
+                    isequal(config.regularization, 3) && config.penaltyScaling == "block"
+                config.penaltyScaling = "image";
+                app.settings.penaltyScaling.Value = 'image';
             end
         end
 
@@ -717,6 +725,14 @@ classdef WorkspaceApp < matlab.apps.AppBase
             addLabel(grid, 'Regularization');
             app.settings.regularization = uidropdown(grid, 'Items', {'Standard', 'Noise weighted', 'Truncated SVD'}, ...
                 'ItemsData', [1 2 3], 'ValueChangedFcn', apply);
+            addSpacer(grid);
+
+            addLabel(grid, 'Penalty scaling');
+            app.settings.penaltyScaling = uidropdown(grid, ...
+                'Items', {'Separate brain and scalp penalties (default)', 'Single image penalty (paper)'}, ...
+                'ItemsData', {'block', 'image'}, 'Value', 'block', ...
+                'Tooltip', 'Separate penalty sizes for brain and scalp (an improvement on the paper); the paper used one.', ...
+                'ValueChangedFcn', apply);
             addSpacer(grid);
 
             addLabel(grid, 'Spatial normalization');

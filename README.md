@@ -292,7 +292,7 @@ Settings apply to the whole workspace and are remembered between sessions. **Sav
 | Section | Controls |
 | --- | --- |
 | **Processing** | The Homer3 steps for SNIRF recordings, one row per parameter, kept at full precision. **Load Homer3 configuration...** and **Save as Homer3 configuration...** read and write `.cfg` files. These steps don't affect datasets with stored Homer3 results. |
-| **Reconstruction** | Kernel spacing (sampling thresholds) and widths (sigma), sensitivity thresholds, long/short channel separations, drift order, alpha, beta, regularization (standard or noise weighted), spatial normalization and damping, map time point, temporal range and basis parameters |
+| **Reconstruction** | Kernel spacing (sampling thresholds) and widths (sigma), sensitivity thresholds, long/short channel separations, drift order, alpha, beta, regularization (standard or noise weighted), penalty scaling (separate brain and scalp penalties, the default and an improvement not in the paper, or the paper's single image penalty), spatial normalization and damping, map time point, temporal range and basis parameters |
 | **Averages** | Whether to average at all |
 | **Model inputs** | Atlas file and forward-model folder (default: the opened dataset) |
 | **ROI** | ROI signal (HbO increase or HbR decrease), ROI and non-ROI fractions of the peak, exclusion distance. A change recalculates ROIs without reconstructing. |
@@ -569,15 +569,15 @@ results = runtests("tests", "IncludeSubfolders", true);
 assertSuccess(results);
 ```
 
-The 40 tests take about a minute. About 18 s of that is the Homer3 equivalence test, and the first run in a new MATLAB session also pays for graphics start-up. They don't need the professor's repository: its temporal reference is stored in `tests/fixtures`.
+The 45 tests take about a minute. About 18 s of that is the Homer3 equivalence test, and the first run in a new MATLAB session also pays for graphics start-up. They don't need the professor's repository: its temporal reference is stored in `tests/fixtures`.
 
 | File | Tests | Checks |
 | --- | ---: | --- |
-| [testCompression.m](tests/testCompression.m) | 9 | Compressed solver vs a direct least-squares solution of the physical model |
+| [testCompression.m](tests/testCompression.m) | 13 | Compressed solver vs a direct least-squares solution of the physical model; block penalty scaling vs a reference solve |
 | [testNumerics.m](tests/testNumerics.m) | 4 | Gaussian kernels, concentration recovery, noise weights, mask and projection |
 | [testNormalization.m](tests/testNormalization.m) | 1 | Per-wavelength normalization and output scaling |
 | [testReference.m](tests/testReference.m) | 2 | ST001 vs captured reference outputs |
-| [testConfigurableParameters.m](tests/testConfigurableParameters.m) | 5 | Former hard-coded values are settings with the original defaults |
+| [testConfigurableParameters.m](tests/testConfigurableParameters.m) | 6 | Former hard-coded values are settings with the original defaults; penalty scaling defaults to block (paperConfig keeps the paper's) and is validated |
 | [testHomerProcessing.m](tests/testHomerProcessing.m) | 4 | App processing vs ST001's stored Homer3 results; folder layouts, cache, parameter editing, `.cfg` round trip |
 | [testStatistics.m](tests/testStatistics.m) | 5 | t values, p values and corrections |
 | [testRoi.m](tests/testRoi.m) | 4 | ROI rules, mesh validation, distances, ROI files |

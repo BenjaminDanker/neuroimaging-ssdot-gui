@@ -69,16 +69,31 @@ function audit = auditReconstruction(datasetRoot, recordingName, cacheFile, outp
     factors = ssdot.recon.factorDesign(model, 'cpu');
     beta = result.coefficients(:);
 
+    % imagePenalty is a scalar (single image penalty) or one value per image column (block penalties).
+    imagePenalty = result.solverDiagnostics.imagePenalty(:);
+    if isscalar(imagePenalty)
+        imagePenalty = imagePenalty*ones(factors.imageColumns, 1);
+    end
+
     % Each component's design is a Kronecker product of its optical and temporal factors,
     % so its largest normal-matrix eigenvalue is the product of their squared spectral norms.
     scaleRows = {};
     labels = ["BrainHbO", "BrainHbR", "ScalpHbO", "ScalpHbR"];
-    for k = 1:4
-        part = factors.parts(k);
+    firstColumn = 1;
+    for componentIndex = 1:4
+        part = factors.parts(componentIndex);
         spectralSquared = norm(vertcat(part.optical{:}), 2)^2*norm(part.time, 2)^2;
-        scaleRows{k} = struct('component', labels(k), 'kernels', part.kernelCount, ...
-            'maxNormalEigenvalue', spectralSquared, 'imagePenalty', result.solverDiagnostics.imagePenalty, ...
-            'penaltyOverComponentScale', result.solverDiagnostics.imagePenalty/spectralSquared);
+
+        componentColumns = firstColumn:firstColumn + part.width - 1;
+        firstColumn = firstColumn + part.width;
+        componentPenalty = NaN; % a component without columns (e.g. no scalp kernels) has no penalty
+        if ~isempty(componentColumns)
+            componentPenalty = imagePenalty(componentColumns(1));
+        end
+
+        scaleRows{componentIndex} = struct('component', labels(componentIndex), 'kernels', part.kernelCount, ...
+            'maxNormalEigenvalue', spectralSquared, 'imagePenalty', componentPenalty, ...
+            'penaltyOverComponentScale', componentPenalty/spectralSquared);
     end
     scales = struct2table([scaleRows{:}]);
 
@@ -153,7 +168,7 @@ function audit = auditReconstruction(datasetRoot, recordingName, cacheFile, outp
 
     % Recompute the original-space penalized objective without solving the inverse.
     residual = prediction - observations.response;
-    penalties = [result.solverDiagnostics.imagePenalty*ones(factors.imageColumns, 1); ...
+    penalties = [imagePenalty; ...
         result.solverDiagnostics.nuisancePenalty*ones(numel(beta) - factors.imageColumns, 1)];
     checks.objective = sum(residual.^2) + sum(penalties.*beta.^2);
     checks.objectiveRelativeDifference = ...

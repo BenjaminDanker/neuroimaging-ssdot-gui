@@ -13,7 +13,7 @@ function report = benchmarkReconstruction(device, compareReferences)
     addpath(fullfile(root, 'src'));
     environment = ssdot.app.initializeEnvironment(root);
     folder = fullfile(root, 'datasets', 'ST001');
-    cfg = ssdot.app.defaultConfig();
+    cfg = ssdot.app.paperConfig();
     cfg.device = device;
     device = ssdot.recon.resolveDevice(device);
     gpu = ssdot.app.gpuDiagnostics(false);

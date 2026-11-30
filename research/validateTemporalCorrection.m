@@ -37,7 +37,7 @@ syntheticRows = {};
 
 for k = 1:numel(data.records)
     entry = data.records(k);
-    cfg = ssdot.app.defaultConfig();
+    cfg = ssdot.app.paperConfig();
     sameGammaDuration = cfg;
     sameGammaDuration.temporalMode = "durationBased";
     previousGui = durationBasedConfig();
@@ -563,7 +563,7 @@ end
 
 function config = durationBasedConfig()
     % The former GUI's temporal convention: event-duration spreading and HbR tau 0.5 s.
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
     config.temporalMode = "durationBased";
     config.temporalParameters = [0.1 3 7 0.5 3 7];
 end

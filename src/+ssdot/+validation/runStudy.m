@@ -108,7 +108,7 @@ function study = runStudy(options, observer)
         entry = data.records(index);
         label = "ST001 recording " + index;
         progress(label + ": preparing full Research model", 0, numel(data.records));
-        config = ssdot.app.defaultConfig();
+        config = ssdot.app.paperConfig();
         prepared = ssdot.validation.prepareModel(entry.recording, data.rawModel, data.atlas, config, @progress, shared);
         result = ssdot.recon.reconstructImage(prepared.model, prepared.observations, config, @progress);
         folder = fullfile(root, "st001-" + compose('%03d', index));

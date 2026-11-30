@@ -22,7 +22,7 @@ function captureTestFixtures()
     datasetRoot = fullfile(root, 'datasets', 'ST001');
     group = ssdot.io.loadDataset(datasetRoot);
     runs = ssdot.io.nodeChildren(group.subjs(1).sess(1));
-    config = ssdot.app.defaultConfig();
+    config = ssdot.app.paperConfig();
 
     records = struct('name', {}, 'recording', {}, 'basis', {}, 'design', {}, 'hrfTime', {}, 'conditionNames', {});
     for k = 1:numel(runs)
