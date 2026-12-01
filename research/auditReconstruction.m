@@ -171,9 +171,17 @@ function audit = auditReconstruction(datasetRoot, recordingName, cacheFile, outp
     penalties = [imagePenalty; ...
         result.solverDiagnostics.nuisancePenalty*ones(numel(beta) - factors.imageColumns, 1)];
     checks.objective = sum(residual.^2) + sum(penalties.*beta.^2);
-    checks.objectiveRelativeDifference = ...
-        abs(checks.objective - result.solverDiagnostics.originalObjective)/checks.objective;
-    assert(checks.objectiveRelativeDifference < 1e-10, 'SSDOT:AuditObjective', 'Objective mismatch.');
+
+    % With an AR noise model the solver's objective is in whitened (and, for G1/G, scaled and weighted)
+    % coordinates and is verified inside reconstructImage; this unwhitened recomputation does not apply.
+    if isfield(config, 'noiseModel') && string(config.noiseModel) ~= "white"
+        checks.objective = NaN;
+        checks.objectiveRelativeDifference = NaN;
+    else
+        checks.objectiveRelativeDifference = ...
+            abs(checks.objective - result.solverDiagnostics.originalObjective)/checks.objective;
+        assert(checks.objectiveRelativeDifference < 1e-10, 'SSDOT:AuditObjective', 'Objective mismatch.');
+    end
 
     writetable(stats, fullfile(outputFolder, 'map-statistics.csv'));
     writetable(relationships, fullfile(outputFolder, 'hbo-hbr-relationships.csv'));

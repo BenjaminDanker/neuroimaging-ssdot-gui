@@ -166,10 +166,10 @@ function testEffectiveConfigUsesWhiteNoiseOnlyForLowPassedInput(t)
 
     % ST001's stored Homer3 results have lpf 0.5: AR becomes white; white stays white.
     stored = workspace.runs(1);
-    verifyEqual(t, workspace.config.noiseModel, "ar");
+    verifyEqual(t, workspace.config.noiseModel, "arscale");
     verifyEqual(t, workspace.effectiveConfig(stored).noiseModel, "white");
     verifyEqual(t, workspace.stateFor(stored).config.noiseModel, "white");
-    verifyEqual(t, workspace.effectiveConfig(group(1)).noiseModel, "ar", ...
+    verifyEqual(t, workspace.effectiveConfig(group(1)).noiseModel, "arscale", ...
         'Groups keep the requested settings; each member records the model its result used.');
     workspace.config.noiseModel = "white";
     verifyEqual(t, workspace.effectiveConfig(stored).noiseModel, "white");
@@ -195,12 +195,12 @@ function testWhiteNoiseReplacementIsJudgedFromTheAppliedConfig(t)
     workspace.open(folder, ssdot.io.loadDataset(folder));
     state = workspace.stateFor(workspace.runs(1));
 
-    % The stored ST001 results are low-pass filtered: the default AR model was chosen, white noise is applied.
-    verifyEqual(t, state.requestedNoiseModel, "ar");
+    % The stored ST001 results are low-pass filtered: arscale was chosen, white noise is applied.
+    verifyEqual(t, state.requestedNoiseModel, "arscale");
     verifyTrue(t, workspace.usesWhiteNoiseInstead(state));
 
     % After a reload that finds the recording unfiltered, the applied config uses the chosen model again.
-    state.applyConfig(setfield(state.config, 'noiseModel', "ar")); %#ok<SFLD>
+    state.applyConfig(setfield(state.config, 'noiseModel', "arscale")); %#ok<SFLD>
     verifyFalse(t, workspace.usesWhiteNoiseInstead(state));
 
     % Choosing white noise is not a replacement.

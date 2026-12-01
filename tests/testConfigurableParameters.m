@@ -33,7 +33,7 @@ function testOlderConfigurationsAreCompletedWithPreviousBehaviour(t)
     older = rmfield(ssdot.app.defaultConfig(), 'noiseModel');
     verifyEqual(t, ssdot.app.completeConfig(older).noiseModel, "white");
     % Defaults: adopted improvements on; paperConfig keeps the paper's settings.
-    verifyEqual(t, ssdot.app.defaultConfig().noiseModel, "ar");
+    verifyEqual(t, ssdot.app.defaultConfig().noiseModel, "arscale");
     verifyEqual(t, ssdot.app.paperConfig().noiseModel, "white");
 end
 

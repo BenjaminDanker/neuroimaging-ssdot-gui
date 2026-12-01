@@ -352,12 +352,193 @@ function testArPrewhiteningEndToEnd(t)
     end
 end
 
+function testWeightedCompressionWithUnitScalesAndWeightsMatchesWhitened(t)
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    filters = {{[1; -0.5], [1; -0.3; 0.1], 1}, {[1; 0.2], 1, [1; -0.4]}};
+    expected = ssdot.recon.compressWhitened(factors, observations, config, filters, 4);
+    kept = factors.timeCount - 4;
+    unitScale = {ones(1, 3), ones(1, 3)};
+    unitWeights = {repmat({ones(kept, 1)}, 1, 3), repmat({ones(kept, 1)}, 1, 3)};
+    for weights = {{}, unitWeights}
+        actual = ssdot.recon.compressWhitenedWeighted(factors, observations, config, filters, unitScale, ...
+            weights{1}, 4);
+        verifyEqual(t, fieldnames(actual), fieldnames(expected));
+        for name = ["image", "nuisance", "response"]
+            difference = norm(actual.(name)(:) - expected.(name)(:));
+            verifyLessThan(t, difference/max(norm(expected.(name)(:)), realmin), 1e-12);
+        end
+        verifyEqual(t, actual.orthogonalResidualEnergy, expected.orthogonalResidualEnergy, 'RelTol', 1e-10, ...
+            'AbsTol', 1e-14);
+        verifyEqual(t, actual.originalRows, expected.originalRows);
+    end
+end
+
+function testWeightedCompressionMatchesExplicitWeightedWhitenedDesign(t)
+    % The compressed Gram matrix and normal vector equal those of the filtered, weighted, scaled full design.
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    nChannels = factors.channels;
+    nTime = factors.timeCount;
+    startupSamples = 6;
+    keep = startupSamples + 1:nTime;
+    filters = {{[1; -0.5], [1; -0.3; 0.1], 1}, {[1; 0.2], 1, [1; -0.4]}};
+    rng(31);
+    scale = {0.5 + rand(1, nChannels), 0.5 + rand(1, nChannels)};
+    weights = {cell(1, nChannels), cell(1, nChannels)};
+    for wavelength = 1:2
+        for channelIndex = 1:nChannels
+            weights{wavelength}{channelIndex} = rand(numel(keep), 1);
+        end
+    end
+    weights{1}{2}(3:5) = 0;  % zero weights are allowed
+    system = ssdot.recon.compressWhitenedWeighted(factors, observations, config, filters, scale, weights, ...
+        startupSamples);
+
+    designMatrix = [expandedDesign(model) full(observations.shortRegressors) full(observations.driftRegressors)];
+    response = observations.response(:);
+    explicitDesign = [];
+    explicitResponse = [];
+    for wavelength = 1:2
+        for channelIndex = 1:nChannels
+            index = (wavelength - 1)*nChannels*nTime + channelIndex + nChannels*((1:nTime) - 1);
+            filteredDesign = filter(filters{wavelength}{channelIndex}, 1, designMatrix(index, :));
+            filteredResponse = filter(filters{wavelength}{channelIndex}, 1, response(index));
+            factor = scale{wavelength}(channelIndex)*sqrt(weights{wavelength}{channelIndex});
+            explicitDesign = [explicitDesign; filteredDesign(keep, :).*factor]; %#ok<AGROW>
+            explicitResponse = [explicitResponse; filteredResponse(keep).*factor]; %#ok<AGROW>
+        end
+    end
+    compressedDesign = [system.image system.nuisance];
+    verifyLessThan(t, norm(compressedDesign'*compressedDesign - explicitDesign'*explicitDesign, 'fro') ...
+        / norm(explicitDesign'*explicitDesign, 'fro'), 1e-11);
+    verifyLessThan(t, norm(compressedDesign'*system.response - explicitDesign'*explicitResponse) ...
+        / norm(explicitDesign'*explicitResponse), 1e-11);
+    verifyEqual(t, system.orthogonalResidualEnergy + norm(system.response)^2, norm(explicitResponse)^2, ...
+        'RelTol', 1e-11);
+    verifyLessThan(t, system.subspaceResidual, 1e-11);
+end
+
+function testFixedPenaltiesAreUsedAsGiven(t)
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    config.penaltyScaling = "block";
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    system = ssdot.recon.compressDesign(factors, observations, config);
+    [~, ~, ~, first] = ssdot.recon.solveCompressed(system, config);
+    other = system;
+    other.response = 2*system.response;
+    other.image = 3*system.image;
+    [~, ~, ~, fresh] = ssdot.recon.solveCompressed(other, config);
+    verifyGreaterThan(t, norm(fresh.imagePenalty - first.imagePenalty), 0);
+    config.fixedPenalties = struct('image', first.imagePenalty, 'nuisance', first.nuisancePenalty, ...
+        'imageScale', first.imageSpectralScale, 'nuisanceScale', first.nuisanceSpectralScale);
+    [~, ~, ~, fixed] = ssdot.recon.solveCompressed(other, config);
+    verifyEqual(t, fixed.imagePenalty, first.imagePenalty);
+    verifyEqual(t, fixed.nuisancePenalty, first.nuisancePenalty);
+end
+
+function testArScaleAndArIrlsEndToEnd(t)
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    for scaling = ["image", "block"]
+        config.penaltyScaling = scaling;
+        config.noiseModel = "ar";
+        ar = ssdot.recon.reconstructImage(model, observations, config);
+        for noiseModel = ["arscale", "arirls"]
+            config.noiseModel = noiseModel;
+            result = ssdot.recon.reconstructImage(model, observations, config);
+            diagnostics = result.solverDiagnostics;
+            verifyTrue(t, all(isfinite(result.coefficients)));
+            verifyTrue(t, all(isfinite(result.hbo), 'all') && all(isfinite(result.hbr), 'all'));
+            verifyEqual(t, size(diagnostics.channelNoiseScale), [2, 3]);
+            verifyTrue(t, all(diagnostics.channelNoiseScale(:) > 0));
+            verifyEqual(t, size(diagnostics.arOrders), [2, 3]);
+            verifyLessThan(t, diagnostics.objectiveAgreement, 1e-11);
+            verifyLessThan(t, diagnostics.whitenedNormalResidual, 1e-8);
+            verifyLessThan(t, diagnostics.originalNormalResidual, 1e-5);
+            verifyGreaterThan(t, diagnostics.pass1Objective, 0);
+            verifyEqual(t, diagnostics.noiseModel, char(noiseModel));
+            verifyEqual(t, diagnostics.noiseModelUsed, char(noiseModel));
+            verifyEqual(t, diagnostics.scaleFallbackChannels, 0);
+            verifyGreaterThan(t, norm(result.coefficients - ar.coefficients) / norm(ar.coefficients), 1e-6);
+            if noiseModel == "arscale"
+                verifyEqual(t, diagnostics.reweightIterations, 0);
+                verifyTrue(t, isnan(diagnostics.meanWeight));
+            else
+                verifyEqual(t, diagnostics.reweightIterations, 5);
+                verifyTrue(t, diagnostics.meanWeight > 0 && diagnostics.meanWeight <= 1);
+                verifyTrue(t, diagnostics.zeroWeightShare >= 0 && diagnostics.zeroWeightShare < 1);
+                verifyTrue(t, all([diagnostics.rankFallbacks diagnostics.scaleFallbacks ...
+                    diagnostics.conditionFallbacks diagnostics.poolFallbacks] >= 0));
+                verifyClass(t, diagnostics.finalPoolFallback, 'logical');
+            end
+        end
+    end
+end
+
+function testArIrlsWithoutShortSeparationRegressors(t)
+    [model, observations, config] = fixture();
+    nTime = size(observations.nuisanceTemporal.drift, 1);
+    observations.shortRegressors = sparse(size(observations.shortRegressors, 1), 0);
+    observations.nuisanceTemporal.short = {zeros(nTime, 0), zeros(nTime, 0)};
+    config.regularization = 1;
+    for noiseModel = ["arscale", "arirls"]
+        config.noiseModel = noiseModel;
+        result = ssdot.recon.reconstructImage(model, observations, config);
+        verifyTrue(t, all(isfinite(result.coefficients)));
+        verifyLessThan(t, result.solverDiagnostics.objectiveAgreement, 1e-11);
+    end
+end
+
+function testZeroNoiseLevelChannelsFallBackToOtherScales(t)
+    % A channel whose MAD is zero takes the standard deviation of its whitened residual; when that is zero too,
+    % the median of the other channels' scales. With identity filters and zero coefficients the whitened
+    % residual of a channel is its optical density after the first 20 samples.
+    startup = 20;
+    flatColumn = 2; % wavelength 1, channel 2: exactly flat
+    spikedColumn = 6; % wavelength 2, channel 3: mostly one value with three spikes
+    function od = editOd(od)
+        od(:, flatColumn) = 0;
+        od(:, spikedColumn) = 1;
+        od([30 35 40], spikedColumn) = [5 -3 8];
+    end
+    [model, observations, config] = fixture([], @editOd);
+    config.regularization = 1;
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    filters = {{1, 1, 1}, {1, 1, 1}};
+    coefficients = zeros(size(ssdot.recon.reconstructImage(model, observations, config).coefficients));
+
+    for noiseModel = ["arscale", "arirls"]
+        fit = ssdot.recon.arIrls(noiseModel, factors, observations, config, filters, coefficients);
+        scale = fit.diagnostics.channelNoiseScale;
+        verifyEqual(t, fit.diagnostics.scaleFallbackChannels, 2);
+        verifyTrue(t, all(isfinite(scale(:)) & scale(:) > 0));
+        verifyTrue(t, all(isfinite(fit.b)));
+
+        spikedSd = std(observations.od.w2(3, startup + 1:end));
+        verifyEqual(t, scale(2, 3), spikedSd);
+        others = scale;
+        others(1, 2) = NaN;
+        verifyEqual(t, scale(1, 2), median(others(~isnan(others))));
+    end
+
+    % Channels with a positive MAD are not counted, and nothing is substituted.
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    config.noiseModel = "arirls";
+    result = ssdot.recon.reconstructImage(model, observations, config);
+    verifyEqual(t, result.solverDiagnostics.scaleFallbackChannels, 0);
+end
+
 function testRecordingTooShortForTheArFitUsesWhiteNoise(t)
     % arFilter needs more than twice the maximum AR order in samples (41); a shorter recording reconstructs with
     % white noise, as the white-noise solver does, and the diagnostics say so.
     minimum = ssdot.recon.arMinimumSamples();
     verifyEqual(t, minimum, 41);
-    for noiseModel = "ar"
+    for noiseModel = ["ar", "arscale", "arirls"]
         [model, observations, config] = fixture(minimum - 1);
         config.regularization = 1;
         white = ssdot.recon.reconstructImage(model, observations, config);
@@ -388,9 +569,30 @@ function testRecordingTooShortForTheArFitUsesWhiteNoise(t)
     verifyEqual(t, numel(ssdot.recon.arFilter(randn(minimum, 1), 20)) >= 2, true);
 end
 
-function [model, observations, config] = fixture(nSamples)
-    if nargin < 1
+function testArScaleAndArIrlsNeedStandardRegularizationAndKnownModel(t)
+    [model, observations, config] = fixture();
+    for noiseModel = ["arscale", "arirls"]
+        config.noiseModel = noiseModel;
+        for mode = [2 3]
+            config.regularization = mode;
+            verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'SSDOT:NoiseModel');
+            verifyError(t, @() ssdot.app.validateConfig(config), 'SSDOT:NoiseModel');
+        end
+        config.regularization = 1;
+        ssdot.app.validateConfig(config);
+    end
+    config.noiseModel = "arirls2";
+    verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'SSDOT:NoiseModel');
+    verifyError(t, @() ssdot.app.validateConfig(config), 'SSDOT:NoiseModel');
+end
+
+function [model, observations, config] = fixture(nSamples, editOd)
+    % editOd changes the optical density (time x measurements) before the observations are built.
+    if nargin < 1 || isempty(nSamples)
         nSamples = 48;
+    end
+    if nargin < 2
+        editOd = @(od) od;
     end
     rng(8);
     nChannels = 3;
@@ -408,7 +610,7 @@ function [model, observations, config] = fixture(nSamples)
     probe = struct('measurementList', measurementList, 'active', ones(2 * nChannels, 1), ...
         'sourcePositions', [zeros(nChannels, 1) channels zeros(nChannels, 1)], ...
         'detectorPositions', [10 * ones(nChannels, 1) channels zeros(nChannels, 1)]);
-    recording = struct('time', (1:nSamples)', 'od', randn(nSamples, 2 * nChannels), ...
+    recording = struct('time', (1:nSamples)', 'od', editOd(randn(nSamples, 2 * nChannels)), ...
         'activeMeasurements', {{ones(2 * nChannels, 1)}});
 
     config = ssdot.app.paperConfig();

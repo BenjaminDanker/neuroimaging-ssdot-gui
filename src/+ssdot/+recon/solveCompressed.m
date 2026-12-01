@@ -110,6 +110,17 @@ function [imageScale, nuisanceScale, imagePenalty, nuisancePenalty] = penaltyWei
         return
     end
 
+    if isfield(config, 'fixedPenalties')
+        % Penalties fixed by an earlier solve of the same problem (the AR-IRLS reweighting passes keep those of
+        % their first scaled fit): used as given, and not recomputed from this system.
+        fixed = config.fixedPenalties;
+        imageScale = fixed.imageScale;
+        nuisanceScale = fixed.nuisanceScale;
+        imagePenalty = fixed.image;
+        nuisancePenalty = fixed.nuisance;
+        return
+    end
+
     % Nuisance penalty: beta times the nuisance Gram scale, or alpha times the joint scale without beta.
     if isfield(config, 'beta')
         nuisanceScale = 0;

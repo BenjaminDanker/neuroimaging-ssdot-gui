@@ -2,6 +2,8 @@ function result = reconstructImage(model, observations, config, progress)
     %RECONSTRUCTIMAGE Reconstruct HbO/HbR maps with the exact temporally compressed solver.
     % The result is verified against the uncompressed objective before it is returned. With noiseModel "ar"
     % (method E) a second, whitened solve replaces it, and that solve is verified in its own coordinates.
+    % "arscale" (G1) and "arirls" (G) go on from E with channel noise scales and Tukey bisquare time-point weights
+    % (arIrls), and are verified against their weighted, scaled whitened objective (verifyWeightedWhitened).
     % A recording with too few samples for the AR fit (arMinimumSamples) uses white noise instead; the diagnostics
     % report the noise model used (noiseModelUsed) and whether it was this fallback (noiseModelShortFallback).
     if nargin < 4 || isempty(progress)
@@ -70,7 +72,28 @@ function [b, normalVector, normalMatrix, diagnostics, times] = solveCompressedBa
         times.arPrewhitening = toc(phase);
 
         phase = tic;
-        diagnostics = verifyWhitenedSystem(factors, observations, system, filters, b, diagnostics);
+        if noiseModel == "ar"
+            diagnostics = verifyWhitenedSystem(factors, observations, system, filters, b, diagnostics);
+        else
+            % Methods G1 and G: channel scales, and for G the reweighting, on top of E's filters and fit.
+            diagnostics.eObjective = diagnostics.objective;
+            arDiagnostics = diagnostics;
+            system = [];
+            fit = ssdot.recon.arIrls(noiseModel, factors, observations, config, filters, b, progress);
+            b = fit.b;
+            normalVector = fit.normalVector;
+            normalMatrix = fit.normalMatrix;
+
+            % The final fit reports its own solve; keep E's statistics next to it.
+            for fieldName = ["pass1Objective", "arOrders", "arOrderMedian", "arOrderMax", "arCappedFilters", ...
+                    "eObjective"]
+                fit.diagnostics.(fieldName) = arDiagnostics.(fieldName);
+            end
+            times.arPrewhitening = times.arPrewhitening + toc(phase);
+
+            phase = tic;
+            diagnostics = ssdot.recon.verifyWeightedWhitened(factors, observations, fit, filters);
+        end
     else
         diagnostics = verifyOriginalSpace(factors, observations, system, b, normalVector, diagnostics, config, ...
             progress);
@@ -82,12 +105,12 @@ function [b, normalVector, normalMatrix, diagnostics, times] = solveCompressedBa
 end
 
 function noiseModel = noiseModelOf(config)
-    % noiseModel is "white" (the paper) or "ar" (E); a missing field means "white".
+    % noiseModel is "white" (the paper, default), "ar" (E), "arscale" (G1) or "arirls" (G); missing means "white".
     noiseModel = "white";
     if isfield(config, 'noiseModel')
         noiseModel = string(config.noiseModel);
-        assert(isscalar(noiseModel) && any(noiseModel == ["white", "ar"]), 'SSDOT:NoiseModel', ...
-            'Choose white (paper) or ar (AR prewhitening) for the noise model.');
+        assert(isscalar(noiseModel) && any(noiseModel == ["white", "ar", "arscale", "arirls"]), 'SSDOT:NoiseModel', ...
+            'Choose white (paper), ar, arscale or arirls (AR prewhitening) for the noise model.');
     end
     if noiseModel ~= "white"
         assert(config.regularization == 1, 'SSDOT:NoiseModel', ...
