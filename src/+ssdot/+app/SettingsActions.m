@@ -115,6 +115,13 @@ classdef SettingsActions < handle
             %REFRESHPROCESSING Show the processing steps and what they apply to.
             workspace = obj.controller.workspace;
             obj.controller.app.refreshProcessing(workspace.processing, processingNote(workspace));
+            obj.refreshNoiseNote();
+        end
+
+        function refreshNoiseNote(obj)
+            %REFRESHNOISENOTE Show what the noise model setting means for the open dataset.
+            workspace = obj.controller.workspace;
+            obj.controller.app.refreshNoiseNote(noiseModelNote(workspace));
         end
 
         function setAveragesEnabled(obj, enabled)
@@ -262,6 +269,7 @@ classdef SettingsActions < handle
             workspace.rememberSettings();
             controller.overview.showSettingsBanner(controller.pipeline.fallbackNotice);
             controller.overview.refresh(controller.busy);
+            obj.refreshNoiseNote();
             controller.app.renderActiveTab();
             controller.app.updateActions();
         end
@@ -284,4 +292,41 @@ function note = processingNote(workspace)
     if previous > 0
         note = note + sprintf(" %d still use earlier steps until the next Run Analysis.", previous);
     end
+end
+
+function note = noiseModelNote(workspace)
+    % What the noise model setting means for the open dataset; empty when it changes nothing.
+    note = "";
+    if isempty(workspace.runs) || string(workspace.config.noiseModel) == "white"
+        return
+    end
+    lowPassed = workspace.lowPassedRuns();
+    lowPassedCount = nnz(lowPassed);
+    if lowPassedCount == 0
+        return
+    end
+
+    % Where the low-pass comes from: stored Homer3 results, or the Processing stream applied by the app.
+    isProcessed = arrayfun(@(run) isa(run, 'ssdot.homer.DatasetNode'), workspace.runs);
+    sources = strings(0, 1);
+    if any(lowPassed & ~isProcessed)
+        sources(end + 1) = "stored Homer3 results";
+    end
+    if any(lowPassed & isProcessed)
+        sources(end + 1) = "Processing low-pass is on";
+    end
+
+    recordingCount = numel(workspace.runs);
+    sourceText = strjoin(sources, "; ");
+    if recordingCount == 1
+        note = sprintf(['%d of 1 recording in this dataset is already low-pass filtered (%s), so it uses white ' ...
+            'noise. AR models need unfiltered data.'], lowPassedCount, sourceText);
+    elseif lowPassedCount == recordingCount
+        note = sprintf(['%d of %d recordings in this dataset are already low-pass filtered (%s), so they use ' ...
+            'white noise. AR models need unfiltered data.'], lowPassedCount, recordingCount, sourceText);
+    else
+        note = sprintf(['%d of %d recordings in this dataset are already low-pass filtered (%s), so those use ' ...
+            'white noise. AR models need unfiltered data.'], lowPassedCount, recordingCount, sourceText);
+    end
+    note = string(note);
 end

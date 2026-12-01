@@ -29,6 +29,12 @@ function testOlderConfigurationsAreCompletedWithPreviousBehaviour(t)
     % A configuration saved before penalty scaling existed keeps the paper's single image penalty.
     older = rmfield(ssdot.app.defaultConfig(), 'penaltyScaling');
     verifyEqual(t, ssdot.app.completeConfig(older).penaltyScaling, "image");
+    % ... and one saved before the noise model existed keeps white noise.
+    older = rmfield(ssdot.app.defaultConfig(), 'noiseModel');
+    verifyEqual(t, ssdot.app.completeConfig(older).noiseModel, "white");
+    % Defaults: adopted improvements on; paperConfig keeps the paper's settings.
+    verifyEqual(t, ssdot.app.defaultConfig().noiseModel, "ar");
+    verifyEqual(t, ssdot.app.paperConfig().noiseModel, "white");
 end
 
 function testPenaltyScalingDefaultsToBlockAndIsValidated(t)

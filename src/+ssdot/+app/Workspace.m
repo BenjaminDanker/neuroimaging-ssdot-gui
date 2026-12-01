@@ -72,7 +72,8 @@ classdef Workspace < handle
                 state.node = node;
                 state.nodeName = string(node.name);
                 state.datasetRoot = obj.datasetRoot;
-                state.config = obj.config;
+                state.config = obj.effectiveConfig(node);
+                state.requestedNoiseModel = string(obj.config.noiseModel);
                 state.atlasFile = obj.atlasFile;
                 state.forwardFolder = obj.forwardFolder;
                 obj.stateMap(key) = state;
@@ -118,7 +119,7 @@ classdef Workspace < handle
             %ISCURRENT True when the result was computed with the workspace settings and model inputs.
             % A recording processed by the app must also have used the current processing stream.
             current = ~isempty(state.result) && ...
-                ssdot.app.sameConfig(state.config, obj.config) && ...
+                ssdot.app.sameConfig(state.config, obj.effectiveConfig(state.node)) && ...
                 (strlength(state.processing) == 0 || state.processing == obj.processing.text) && ...
                 string(state.atlasFile) == string(obj.atlasFile) && ...
                 string(state.forwardFolder) == string(obj.forwardFolder);
@@ -178,9 +179,36 @@ classdef Workspace < handle
 
         function adoptSettings(obj, state)
             %ADOPTSETTINGS Give a recording the workspace settings; changed fields invalidate dependent stages.
-            state.applyConfig(obj.config);
+            state.applyConfig(obj.effectiveConfig(state.node));
+            state.requestedNoiseModel = string(obj.config.noiseModel);
             state.atlasFile = obj.atlasFile;
             state.forwardFolder = obj.forwardFolder;
+        end
+
+        function config = effectiveConfig(obj, node)
+            %EFFECTIVECONFIG The settings node is reconstructed with. The AR noise models need unfiltered data, so
+            % a recording whose input is already low-pass filtered uses white noise. Averages and groups keep the
+            % requested settings; each average's provenance records the noise model every member used.
+            config = obj.config;
+            if string(config.noiseModel) == "white" || ~ssdot.io.isRecording(node)
+                return;
+            end
+            if ssdot.app.inputLowPassed(node, obj.processing)
+                config.noiseModel = "white";
+            end
+        end
+
+        function replaced = usesWhiteNoiseInstead(~, state)
+            %USESWHITENOISEINSTEAD True when a recording's settings use white noise although another model was chosen.
+            replaced = string(state.requestedNoiseModel) ~= "white" && string(state.config.noiseModel) == "white";
+        end
+
+        function lowPassed = lowPassedRuns(obj)
+            %LOWPASSEDRUNS Logical mask over obj.runs: the recordings whose input is already low-pass filtered.
+            lowPassed = false(1, numel(obj.runs));
+            for runIndex = 1:numel(obj.runs)
+                lowPassed(runIndex) = ssdot.app.inputLowPassed(obj.runs(runIndex), obj.processing);
+            end
         end
 
         function runs = appProcessedRuns(obj)
@@ -273,6 +301,11 @@ classdef Workspace < handle
         function adoptedPaths = adoptSession(obj, state)
             %ADOPTSESSION Make a restored session's settings the workspace settings so its result is current.
             obj.config = ssdot.app.scientificConfig(state.config);
+            % A recording that fell back to white noise keeps the noise model the user chose. Known limitation: a
+            % session saved with a different processing stream is restored with its own saved values.
+            if strlength(state.requestedNoiseModel) > 0
+                obj.config.noiseModel = state.requestedNoiseModel;
+            end
             adoptedPaths = isfile(state.atlasFile) && isfile(fullfile(state.forwardFolder, 'fw', 'Adot.mat'));
             if adoptedPaths
                 obj.atlasFile = string(state.atlasFile);
@@ -390,8 +423,8 @@ classdef Workspace < handle
             for member = members
                 sameMesh = ssdot.io.surfaceFromAtlas(member.atlas).meshId == referenceMesh;
                 assert(sameMesh, 'SSDOT:MeshMismatch', 'Members use different meshes.');
-                assert(ssdot.app.sameConfig(member.config, reference.config), 'SSDOT:AverageConfiguration', ...
-                    'Members were computed with different settings.');
+                assert(ssdot.app.sameConfig(withoutNoiseModel(member), withoutNoiseModel(reference)), ...
+                    'SSDOT:AverageConfiguration', 'Members were computed with different settings.');
             end
 
             % Columns of the conditions every member shares; all columns, by position, when no names are recorded.
@@ -411,13 +444,18 @@ classdef Workspace < handle
 
             result = ssdot.recon.averageResults(results);
             result.statistics = ssdot.recon.groupStatistics(results);
-            result.provenance = averageProvenance(reference, members, names, common, omitted, state.nodeName);
+            result.provenance = averageProvenance(reference, members, names, common, omitted, state.nodeName, ...
+                obj.config.noiseModel);
 
             % The average takes the members' model and settings, so it is current while they are.
             state.atlas = reference.atlas;
             state.atlasFile = reference.atlasFile;
             state.forwardFolder = reference.forwardFolder;
-            state.applyConfig(reference.config);
+            % The average is labelled with the requested noise model; each member's model is in its provenance.
+            averageConfig = reference.config;
+            averageConfig.noiseModel = obj.config.noiseModel;
+            state.applyConfig(averageConfig);
+            state.requestedNoiseModel = string(obj.config.noiseModel);
             state.result = result;
             state.status = "Completed";
             state.origin = "average";
@@ -662,7 +700,34 @@ function roi = automaticRoi(state, condition, name, surface, settings)
     roi = ssdot.io.roiFromIndices(surface, indices, nonRoi, "Auto ROI: condition " + name, source);
 end
 
-function provenance = averageProvenance(reference, members, names, common, omitted, nodeName)
+function config = withoutNoiseModel(state)
+    %WITHOUTNOISEMODEL A state's settings except the noise model, which may differ between averaged members.
+    config = state.config;
+    config.noiseModel = "";
+end
+
+function model = noiseModelUsed(member)
+    %NOISEMODELUSED The noise model a member's result used; an average shows the one its members shared, or "mixed".
+    % A recording's solver reports the model it used, which differs from its settings when the recording was too
+    % short for the AR fit.
+    model = string(member.config.noiseModel);
+    if member.origin ~= "average" && isstruct(member.result) && isfield(member.result, 'provenance') && ...
+            isfield(member.result.provenance, 'solverDiagnostics') && ...
+            isfield(member.result.provenance.solverDiagnostics, 'noiseModelUsed')
+        model = string(member.result.provenance.solverDiagnostics.noiseModelUsed);
+    end
+    if member.origin == "average" && isstruct(member.result) && isfield(member.result, 'provenance') && ...
+            isfield(member.result.provenance, 'sourceNoiseModels')
+        models = unique(string(member.result.provenance.sourceNoiseModels));
+        if numel(models) == 1
+            model = models;
+        else
+            model = "mixed";
+        end
+    end
+end
+
+function provenance = averageProvenance(reference, members, names, common, omitted, nodeName, requestedNoiseModel)
     %AVERAGEPROVENANCE The reference member's provenance, describing the average and its members instead.
     kinds = struct('run', "recordings", 'sess', "sessions", 'subj', "subjects", 'group', "groups");
     kind = "members";
@@ -686,6 +751,20 @@ function provenance = averageProvenance(reference, members, names, common, omitt
     provenance.sourceRecordings = names;
     provenance.sourceKind = kind;
     provenance.sourceDevices = arrayfun(@(member) string(member.config.device), members);
+    % The noise model each member's result used: white where its input was already low-pass filtered.
+    provenance.sourceNoiseModels = arrayfun(@noiseModelUsed, members);
+    % Members that used different models (an average of a mixed average counts as mixed) leave no single
+    % model to report: config.noiseModel is then the requested one and noiseModelMixed says so.
+    provenance.noiseModelMixed = numel(unique(provenance.sourceNoiseModels)) > 1 || ...
+        any(provenance.sourceNoiseModels == "mixed");
+    % Members that agree report the model they all used, which may differ from the requested one.
+    if isfield(provenance, 'config')
+        if provenance.noiseModelMixed
+            provenance.config.noiseModel = string(requestedNoiseModel);
+        elseif ~isempty(provenance.sourceNoiseModels)
+            provenance.config.noiseModel = provenance.sourceNoiseModels(1);
+        end
+    end
     if numel(unique(provenance.sourceDevices)) > 1
         provenance.device = "mixed";
     end

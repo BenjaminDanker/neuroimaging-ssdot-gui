@@ -35,6 +35,13 @@ function validateConfig(config)
         assert(~(string(config.penaltyScaling) == "block" && config.regularization == 3), 'SSDOT:PenaltyScaling', ...
             'Block penalty scaling is not supported with Truncated SVD.');
     end
+    if isfield(config, 'noiseModel')
+        assert(any(string(config.noiseModel) == ["white", "ar"]), 'SSDOT:NoiseModel', ...
+            'Choose white (paper) or ar (AR prewhitening) for the noise model.');
+        assert(~(string(config.noiseModel) == "ar" && config.regularization ~= 1), 'SSDOT:NoiseModel', ...
+            ['AR prewhitening needs standard regularization; noise weighted and Truncated SVD are not supported ' ...
+            'with it.']);
+    end
     if isfield(config, 'noiseVariance')
         validateattributes(config.noiseVariance, {'numeric'}, {'vector', 'positive', 'finite'}, '', 'noiseVariance');
     end

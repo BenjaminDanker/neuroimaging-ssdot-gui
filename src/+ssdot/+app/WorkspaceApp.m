@@ -49,6 +49,8 @@ classdef WorkspaceApp < matlab.apps.AppBase
         % Settings > Processing: the Homer3 steps, what they apply to, and configuration file buttons.
         processingTable
         processingNote
+        % Under the Noise model dropdown: what the setting means for the open dataset (hidden when it means nothing).
+        noiseModelNote
         processingButtons
         settings = struct()
         roiSettings = struct()
@@ -250,7 +252,7 @@ classdef WorkspaceApp < matlab.apps.AppBase
                 if isVectorSetting(name)
                     value = strtrim(sprintf('%.15g ', value));
                 end
-                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling'}))
+                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling', 'noiseModel'}))
                     value = char(string(value));
                 end
                 control.Value = value;
@@ -273,7 +275,7 @@ classdef WorkspaceApp < matlab.apps.AppBase
                         continue;
                     end
                 end
-                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling'}))
+                if any(strcmp(name, {'mapTimePoint', 'penaltyScaling', 'noiseModel'}))
                     value = string(value);
                 end
                 config.(name) = value;
@@ -285,6 +287,12 @@ classdef WorkspaceApp < matlab.apps.AppBase
                     isequal(config.regularization, 3) && config.penaltyScaling == "block"
                 config.penaltyScaling = "image";
                 app.settings.penaltyScaling.Value = 'image';
+            end
+            % The AR noise models need standard regularization: choosing another switches them back to white noise.
+            if isfield(config, 'regularization') && isfield(config, 'noiseModel') && ...
+                    ~isequal(config.regularization, 1) && config.noiseModel ~= "white"
+                config.noiseModel = "white";
+                app.settings.noiseModel.Value = 'white';
             end
         end
 
@@ -312,6 +320,20 @@ classdef WorkspaceApp < matlab.apps.AppBase
             app.processingTable.Data = rows;
             app.processingTable.UserData = indices;
             app.processingNote.Text = char(note);
+        end
+
+        function refreshNoiseNote(app, noteText)
+            %REFRESHNOISENOTE Show what the noise model means for the open dataset; the row is removed when empty.
+            note = app.noiseModelNote;
+            hasNote = strlength(noteText) > 0;
+            note.Text = char(noteText);
+            note.Visible = matlab.lang.OnOffSwitchState(hasNote);
+            if hasNote
+                rowHeight = 44;
+            else
+                rowHeight = 0;
+            end
+            note.Parent.RowHeight{note.Layout.Row} = rowHeight;
         end
 
         function refreshRoiSettings(app, values)
@@ -734,6 +756,22 @@ classdef WorkspaceApp < matlab.apps.AppBase
                 'Tooltip', 'Separate penalty sizes for brain and scalp (an improvement on the paper); the paper used one.', ...
                 'ValueChangedFcn', apply);
             addSpacer(grid);
+
+            addLabel(grid, 'Noise model');
+            app.settings.noiseModel = uidropdown(grid, ...
+                'Items', {'AR prewhitening (default; needs data without the 0.5 Hz low-pass)', ...
+                'White noise (paper)'}, ...
+                'ItemsData', {'ar', 'white'}, 'Value', 'ar', ...
+                'Tooltip', ['AR prewhitening (method E) whitens each channel''s residual with an AR model, then ' ...
+                'solves again. Set the Homer3 band-pass lpf to 0 in Processing so the data are not low-pass ' ...
+                'filtered. Needs standard regularization.'], ...
+                'ValueChangedFcn', apply);
+            addSpacer(grid);
+            addSpacer(grid); % Column 1 of the note row, so the note starts in column 2 like the dropdown.
+            app.noiseModelNote = uilabel(grid, 'Text', '', 'WordWrap', 'on', 'FontColor', [0.35 0.35 0.35], ...
+                'Visible', 'off');
+            app.noiseModelNote.Layout.Column = [2 3];
+            grid.RowHeight{app.noiseModelNote.Layout.Row} = 0;
 
             addLabel(grid, 'Spatial normalization');
             app.settings.spatialRegularization = uicheckbox(grid, 'Text', 'Enable existing normalization', ...

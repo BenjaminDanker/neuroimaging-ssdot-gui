@@ -68,13 +68,17 @@ classdef AnalysisPipeline < handle
             %CHECKINPUTS Verify the recording and model files; changed inputs invalidate prepared stages.
             workspace = obj.workspace;
 
-            % A recording whose files changed on disk since it was read is read again.
-            files = ssdot.io.recordingFiles(workspace.datasetRoot, state.node);
+            % A recording whose files changed on disk since it was read is read again. Stored Homer3 results also
+            % watch groupResults.mat, the file holding the stream saved with them.
+            files = ssdot.io.recordingFiles(workspace.datasetRoot, state.node, true);
             sourceIdentity = workspace.sharedCache.filesIdentity(files);
             if strlength(state.sourceIdentity) > 0 && sourceIdentity ~= state.sourceIdentity
-                status = state.node.Load();
+                % Stored Homer3 results are read again with the stream saved with them, which may have changed.
+                status = ssdot.io.reloadRun(workspace.datasetRoot, state.node);
                 assert(status == 0, 'SSDOT:DatasetLoad', 'Failed reloading changed recording.');
                 workspace.cacheStatistics.recordingReloads = workspace.cacheStatistics.recordingReloads + 1;
+                % The reloaded stored results may filter differently, so the noise model is chosen again.
+                state.applyConfig(workspace.effectiveConfig(state.node));
             end
             state.sourceIdentity = sourceIdentity;
             state.processing = "";

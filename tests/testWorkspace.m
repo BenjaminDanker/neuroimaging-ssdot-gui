@@ -154,3 +154,163 @@ function state = sourceState(controller, atlas, mask, name, hbo, names)
     state.forwardFolder = controller.workspace.forwardFolder;
     state.result = struct('hbo', hbo, 'hbr', zeros(size(hbo)), 'provenance', struct('conditionNames', {names}));
 end
+
+function testEffectiveConfigUsesWhiteNoiseOnlyForLowPassedInput(t)
+    % The AR noise models need unfiltered data: a recording already low-pass filtered reconstructs with white noise.
+    root = fileparts(fileparts(mfilename('fullpath')));
+    ssdot.app.initializeEnvironment(root);
+    folder = fullfile(root, 'datasets', 'ST001');
+    workspace = ssdot.app.Workspace([]);
+    group = ssdot.io.loadDataset(folder);
+    workspace.open(folder, group);
+
+    % ST001's stored Homer3 results have lpf 0.5: AR becomes white; white stays white.
+    stored = workspace.runs(1);
+    verifyEqual(t, workspace.config.noiseModel, "ar");
+    verifyEqual(t, workspace.effectiveConfig(stored).noiseModel, "white");
+    verifyEqual(t, workspace.stateFor(stored).config.noiseModel, "white");
+    verifyEqual(t, workspace.effectiveConfig(group(1)).noiseModel, "ar", ...
+        'Groups keep the requested settings; each member records the model its result used.');
+    workspace.config.noiseModel = "white";
+    verifyEqual(t, workspace.effectiveConfig(stored).noiseModel, "white");
+
+    % An input the app processes without a low-pass keeps AR; with the lab's low-pass it becomes white.
+    workspace.config.noiseModel = "ar";
+    app = ssdot.homer.DatasetNode();
+    app.type = 'run';
+    workspace.processing = ssdot.homer.defaultStream();
+    verifyEqual(t, workspace.effectiveConfig(app).noiseModel, "ar");
+    verifyEqual(t, workspace.config.noiseModel, "ar", 'The workspace setting itself is unchanged.');
+    workspace.processing = ssdot.homer.readProcessingStream(fullfile(folder, 'processOpt_Gao.cfg'));
+    verifyEqual(t, workspace.effectiveConfig(app).noiseModel, "white");
+end
+
+function testWhiteNoiseReplacementIsJudgedFromTheAppliedConfig(t)
+    % The Run Analysis log counts recordings by the configuration they were analysed with, which a reload of a
+    % reprocessed recording may change after the run started.
+    root = fileparts(fileparts(mfilename('fullpath')));
+    ssdot.app.initializeEnvironment(root);
+    folder = fullfile(root, 'datasets', 'ST001');
+    workspace = ssdot.app.Workspace([]);
+    workspace.open(folder, ssdot.io.loadDataset(folder));
+    state = workspace.stateFor(workspace.runs(1));
+
+    % The stored ST001 results are low-pass filtered: the default AR model was chosen, white noise is applied.
+    verifyEqual(t, state.requestedNoiseModel, "ar");
+    verifyTrue(t, workspace.usesWhiteNoiseInstead(state));
+
+    % After a reload that finds the recording unfiltered, the applied config uses the chosen model again.
+    state.applyConfig(setfield(state.config, 'noiseModel', "ar")); %#ok<SFLD>
+    verifyFalse(t, workspace.usesWhiteNoiseInstead(state));
+
+    % Choosing white noise is not a replacement.
+    workspace.config.noiseModel = "white";
+    workspace.adoptSettings(state);
+    verifyFalse(t, workspace.usesWhiteNoiseInstead(state));
+end
+
+function testAverageOfMixedNoiseModelsDoesNotClaimOneModel(t)
+    % An average of members that used white noise (low-pass input) and AR must not report the first member's model.
+    workspace = ssdot.app.Workspace([]);
+    workspace.config.noiseModel = "ar";
+    mesh = struct('vertices', [120 125 125; 136 125 125; 128 140 125; 128 132 140; 128 130 120], ...
+        'faces', [1 2 3; 1 2 4; 1 3 4; 2 3 4; 1 2 5]);
+    atlas = struct('fwmodel', struct('mesh', mesh), 'pialsurf', struct('mesh', mesh, 'mesh_reduced', mesh));
+    white = noiseModelMember(workspace, atlas, "white run", "white");
+    autoRegressive = noiseModelMember(workspace, atlas, "ar run", "ar");
+
+    % The members' order must not decide what the top-level config says.
+    for members = {[white autoRegressive], [autoRegressive white]}
+        average = ssdot.app.ReconstructionState();
+        average.nodeName = "session";
+        workspace.buildAverage(average, members{1});
+        provenance = average.result.provenance;
+        used = arrayfun(@(member) string(member.config.noiseModel), members{1});
+        verifyEqual(t, string(provenance.sourceNoiseModels), used);
+        verifyTrue(t, provenance.noiseModelMixed);
+        verifyEqual(t, string(provenance.config.noiseModel), "ar", 'The requested model, not one member''s.');
+        verifyEqual(t, string(average.config.noiseModel), "ar");
+    end
+
+    % An average of mixed averages is still mixed.
+    first = ssdot.app.ReconstructionState();
+    first.nodeName = "session 1";
+    workspace.buildAverage(first, [white autoRegressive]);
+    second = ssdot.app.ReconstructionState();
+    second.nodeName = "session 2";
+    workspace.buildAverage(second, [autoRegressive white]);
+    group = ssdot.app.ReconstructionState();
+    group.nodeName = "group";
+    workspace.buildAverage(group, [first second]);
+    verifyTrue(t, group.result.provenance.noiseModelMixed);
+    verifyEqual(t, string(group.result.provenance.config.noiseModel), "ar");
+
+    % Members that agree keep their shared model, even when it differs from the requested one.
+    other = noiseModelMember(workspace, atlas, "other white run", "white");
+    agreed = ssdot.app.ReconstructionState();
+    agreed.nodeName = "white session";
+    workspace.buildAverage(agreed, [white other]);
+    verifyFalse(t, agreed.result.provenance.noiseModelMixed);
+    verifyEqual(t, string(agreed.result.provenance.config.noiseModel), "white");
+
+    % A recording too short for the AR fit reports white noise from its solver although its settings say AR.
+    short = noiseModelMember(workspace, atlas, "short run", "ar");
+    short.result.provenance.solverDiagnostics = struct('noiseModelUsed', 'white');
+
+    % An average of recordings that were all too short for the AR fit reports the white noise they used.
+    otherShort = noiseModelMember(workspace, atlas, "other short run", "ar");
+    otherShort.result.provenance.solverDiagnostics = struct('noiseModelUsed', 'white');
+    allShort = ssdot.app.ReconstructionState();
+    allShort.nodeName = "short session";
+    workspace.buildAverage(allShort, [short otherShort]);
+    verifyFalse(t, allShort.result.provenance.noiseModelMixed);
+    verifyEqual(t, string(allShort.result.provenance.config.noiseModel), "white");
+    withShort = ssdot.app.ReconstructionState();
+    withShort.nodeName = "session with a short recording";
+    workspace.buildAverage(withShort, [short autoRegressive]);
+    verifyEqual(t, string(withShort.result.provenance.sourceNoiseModels), ["white" "ar"]);
+    verifyTrue(t, withShort.result.provenance.noiseModelMixed);
+
+    % The provenance survives saving and reading a session.
+    file = [tempname '.mat'];
+    t.addTeardown(@() delete(file));
+    ssdot.io.saveSession(file, first);
+    session = ssdot.io.readSession(file);
+    verifyTrue(t, session.result.provenance.noiseModelMixed);
+    verifyEqual(t, string(session.result.provenance.config.noiseModel), "ar");
+    verifyEqual(t, string(session.result.provenance.sourceNoiseModels), ["white" "ar"]);
+end
+
+function state = noiseModelMember(workspace, atlas, name, noiseModel)
+    % A finished recording result that used the given noise model, with the provenance the pipeline records.
+    state = ssdot.app.ReconstructionState();
+    state.nodeName = name;
+    state.atlas = atlas;
+    state.config = workspace.config;
+    state.config.noiseModel = noiseModel;
+    state.origin = "analysis";
+    provenance = struct('config', state.config, 'conditionNames', {{'A'}}, 'temporalMode', state.config.temporalMode, ...
+        'gammaParameters', [], 'eventConvention', "durationSpread", 'temporalImplementationVersion', 1);
+    state.result = struct('hbo', ones(5, 1) * 1e-9, 'hbr', zeros(5, 1), 'provenance', provenance);
+end
+
+function testRestoredSessionKeepsTheRequestedNoiseModel(t)
+    % A recording that fell back to white noise (low-pass input) must not turn the workspace setting white.
+    root = fileparts(fileparts(mfilename('fullpath')));
+    ssdot.app.initializeEnvironment(root);
+    folder = fullfile(root, 'datasets', 'ST001');
+    workspace = ssdot.app.Workspace([]);
+    workspace.open(folder, ssdot.io.loadDataset(folder));
+    workspace.config.noiseModel = "ar";
+
+    state = workspace.stateFor(workspace.runs(1));
+    verifyEqual(t, state.config.noiseModel, "white");
+    verifyEqual(t, state.requestedNoiseModel, "ar");
+
+    % Adopt the session as if the setting had been changed since; the requested model comes back.
+    state.atlasFile = fullfile(folder, 'atlasViewer.mat');
+    state.forwardFolder = folder;
+    workspace.config.noiseModel = "white";
+    verifyTrue(t, workspace.adoptSession(state));
+    verifyEqual(t, workspace.config.noiseModel, "ar");
+end

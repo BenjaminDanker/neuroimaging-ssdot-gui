@@ -235,10 +235,165 @@ function testNormalizedProjectionUsesLastWavelengthScalingOnce(t)
     verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'MATLAB:expectedPositive');
 end
 
-function [model, observations, config] = fixture()
+function testWhiteNoiseModelIsTheDefault(t)
+    [model, observations, config] = fixture();
+    for scaling = ["image", "block"]
+        config.penaltyScaling = scaling;
+        config.regularization = 1;
+        absent = ssdot.recon.reconstructImage(model, observations, rmfield(config, 'noiseModel'));
+        config.noiseModel = "white";
+        explicit = ssdot.recon.reconstructImage(model, observations, config);
+        % Bit-identical: the white path is the paper's solve, with no second pass.
+        verifyEqual(t, explicit.coefficients, absent.coefficients);
+        verifyEqual(t, explicit.hbo, absent.hbo);
+        verifyEqual(t, explicit.hbr, absent.hbr);
+        verifyFalse(t, isfield(explicit.solverDiagnostics, 'arOrders'));
+    end
+end
+
+function testArWithIdentityFiltersMatchesWhiteSystem(t)
+    % Filters [1] and no dropped samples make the whitened system the original one, so both solve alike.
+    [model, observations, config] = fixture();
+    config.regularization = 1;
+    config.beta = 0;
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    white = ssdot.recon.compressDesign(factors, observations, config);
+    identity = {repmat({1}, 1, 3), repmat({1}, 1, 3)};  % filters{wavelength}{channel}, three channels
+    whitened = ssdot.recon.compressWhitened(factors, observations, config, identity, 0);
+    verifyEqual(t, size(whitened.image, 2), size(white.image, 2));
+    verifyEqual(t, whitened.precisionWeights, ones(whitened.originalRows, 1));
+
+    for scaling = ["image", "block"]
+        config.penaltyScaling = scaling;
+        [expected, ~, ~, expectedDiagnostics] = ssdot.recon.solveCompressed(white, config);
+        [actual, ~, ~, actualDiagnostics] = ssdot.recon.solveCompressed(whitened, config);
+        % Whole vectors: image and nuisance coefficients share one layout with the white system.
+        verifyLessThan(t, norm(actual - expected) / norm(expected), 1e-10);
+        verifyLessThan(t, abs(actualDiagnostics.objective - expectedDiagnostics.objective) / ...
+            expectedDiagnostics.objective, 1e-10);
+    end
+end
+
+function testArWithoutShortSeparationRegressors(t)
+    % SS_flag 0 in the historical simulation: no short-separation columns at all.
+    [model, observations, config] = fixture();
+    nTime = size(observations.nuisanceTemporal.drift, 1);
+    observations.shortRegressors = sparse(size(observations.shortRegressors, 1), 0);
+    observations.nuisanceTemporal.short = {zeros(nTime, 0), zeros(nTime, 0)};
+    config.noiseModel = "ar";
+    config.regularization = 1;
+    result = ssdot.recon.reconstructImage(model, observations, config);
+
+    factors = ssdot.recon.factorDesign(model, 'cpu');
+    nDrift = size(observations.nuisanceTemporal.drift, 2);
+    verifyEqual(t, numel(result.coefficients), factors.imageColumns + 2*factors.channels*nDrift);
+    verifyTrue(t, all(isfinite(result.coefficients)));
+    verifyLessThan(t, result.solverDiagnostics.objectiveAgreement, 1e-12);
+    verifyTrue(t, all(result.solverDiagnostics.arOrders(:) >= 1));
+end
+
+function testArRejectsWhitenedSystemWithoutStandardRegularization(t)
+    [model, observations, config] = fixture();
+    config.noiseModel = "ar";
+    for mode = [2 3]
+        config.regularization = mode;
+        verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'SSDOT:NoiseModel');
+    end
+    config.regularization = 1;
+    config.noiseModel = "bogus";
+    verifyError(t, @() ssdot.recon.reconstructImage(model, observations, config), 'SSDOT:NoiseModel');
+end
+
+function testArFilterRecoversAr1Coefficient(t)
+    % A known AR(1) series y_t = 0.7 y_{t-1} + e_t: BIC picks order 1 and the fitted coefficient is near 0.7.
+    rng(21);
+    series = filter(1, [1 -0.7], randn(4000, 1));
+    [whiteningFilter, order] = ssdot.recon.arFilter(series, 20);
+    verifyEqual(t, order, 1);
+    verifyEqual(t, numel(whiteningFilter), 2);
+    verifyLessThan(t, abs(whiteningFilter(2) + 0.7), 0.05);
+    verifyEqual(t, whiteningFilter(1), 1);
+end
+
+function testArFilterKeepsPolesInsideTheUnitCircle(t)
+    % A random walk has an AR pole on the unit circle, which would make the filter annihilate drift regressors.
+    rng(22);
+    randomWalk = cumsum(randn(4000, 1));
+    whiteningFilter = ssdot.recon.arFilter(randomWalk, 20);
+    verifyLessThanOrEqual(t, max(abs(roots(whiteningFilter))), 0.999 + 1e-9);
+    verifyEqual(t, whiteningFilter(1), 1);
+    verifyTrue(t, isreal(whiteningFilter));
+
+    stricter = ssdot.recon.arFilter(randomWalk, 20, 0.9);
+    verifyLessThanOrEqual(t, max(abs(roots(stricter))), 0.9 + 1e-9);
+    for invalidLimit = {1, 1.2, NaN, Inf, -0.1, [0.5 0.6]}
+        verifyError(t, @() ssdot.recon.arFilter(randomWalk, 20, invalidLimit{1}), ?MException);
+    end
+end
+
+function testArPrewhiteningEndToEnd(t)
+    [model, observations, config] = fixture();
+    config.noiseModel = "ar";
+    config.regularization = 1;
+    white = ssdot.recon.reconstructImage(model, observations, rmfield(config, 'noiseModel'));
+    for scaling = ["image", "block"]
+        config.penaltyScaling = scaling;
+        result = ssdot.recon.reconstructImage(model, observations, config);
+        diagnostics = result.solverDiagnostics;
+        verifyTrue(t, all(isfinite(result.coefficients)));
+        verifyTrue(t, all(isfinite(result.hbo), 'all') && all(isfinite(result.hbr), 'all'));
+        verifyEqual(t, size(diagnostics.arOrders), [2, 3]);
+        verifyTrue(t, all(diagnostics.arOrders(:) >= 1 & diagnostics.arOrders(:) <= 20));
+        verifyTrue(t, diagnostics.arOrderMax >= diagnostics.arOrderMedian);
+        verifyLessThan(t, diagnostics.whitenedNormalResidual, 1e-8);
+        verifyLessThan(t, diagnostics.subspaceResidual, 1e-11);
+        % The second pass solves a different (whitened) problem, so it must not reproduce the white answer.
+        verifyGreaterThan(t, norm(result.coefficients - white.coefficients) / norm(white.coefficients), 1e-6);
+    end
+end
+
+function testRecordingTooShortForTheArFitUsesWhiteNoise(t)
+    % arFilter needs more than twice the maximum AR order in samples (41); a shorter recording reconstructs with
+    % white noise, as the white-noise solver does, and the diagnostics say so.
+    minimum = ssdot.recon.arMinimumSamples();
+    verifyEqual(t, minimum, 41);
+    for noiseModel = "ar"
+        [model, observations, config] = fixture(minimum - 1);
+        config.regularization = 1;
+        white = ssdot.recon.reconstructImage(model, observations, config);
+        verifyEqual(t, white.solverDiagnostics.noiseModelUsed, 'white');
+        verifyFalse(t, white.solverDiagnostics.noiseModelShortFallback);
+
+        config.noiseModel = noiseModel;
+        short = ssdot.recon.reconstructImage(model, observations, config);
+        verifyEqual(t, short.solverDiagnostics.noiseModelRequested, char(noiseModel));
+        verifyEqual(t, short.solverDiagnostics.noiseModelUsed, 'white');
+        verifyTrue(t, short.solverDiagnostics.noiseModelShortFallback);
+        verifyFalse(t, isfield(short.solverDiagnostics, 'arOrders'));
+        verifyEqual(t, short.coefficients, white.coefficients);
+        verifyEqual(t, short.hbo, white.hbo);
+
+        % The shortest recording the AR fit accepts still uses the model.
+        [model, observations, config] = fixture(minimum);
+        config.regularization = 1;
+        config.noiseModel = noiseModel;
+        enough = ssdot.recon.reconstructImage(model, observations, config);
+        verifyEqual(t, enough.solverDiagnostics.noiseModelUsed, char(noiseModel));
+        verifyFalse(t, enough.solverDiagnostics.noiseModelShortFallback);
+        verifyEqual(t, size(enough.solverDiagnostics.arOrders), [2, 3]);
+    end
+
+    % The unwhitened solver itself still rejects a series that is too short for the AR fit.
+    verifyError(t, @() ssdot.recon.arFilter(randn(minimum - 1, 1), 20), 'SSDOT:ArWhiten');
+    verifyEqual(t, numel(ssdot.recon.arFilter(randn(minimum, 1), 20)) >= 2, true);
+end
+
+function [model, observations, config] = fixture(nSamples)
+    if nargin < 1
+        nSamples = 48;
+    end
     rng(8);
     nChannels = 3;
-    nSamples = 48;
     G = struct('G_brain', rand(2, 4), 'G_scalp', rand(2, 3));
     A = struct('Amatrix_brain', optics(nChannels, 4), 'Amatrix_scalp', optics(nChannels, 3));
     T = ssdot.recon.buildTemporalMatrix(randn(nSamples, 4, 2), randn(10, 2, 2));

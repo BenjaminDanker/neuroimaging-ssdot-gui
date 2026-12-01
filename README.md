@@ -141,6 +141,7 @@ flowchart TD
   5. motion-based event rejection;
   6. conversion to concentration;
   7. the GLM.
+- **Without the 0.5 Hz low-pass:** set `lpf` of `hmrR_BandpassFilt` to 0 in Settings > Processing (Homer3 skips a zero cutoff; set `hpf` to 0 as well to skip the high-pass). The next Run Analysis reprocesses the recordings. Recordings whose input is already low-pass filtered (a stored Homer3 result with lpf above 0, or a Settings > Processing low-pass; the stream is followed from the acquired data through intermediate variables to the optical density, so a low-pass before `hmrR_Intensity2OD` counts, and a recording reloaded after Homer3 reprocessed it, or after Homer3 rewrote `groupResults.mat` with a new stream, is judged by its new stored stream) use white noise instead, and Run Analysis logs how many did once the recordings are analysed, from the settings each one actually used. An average of recordings that used different noise models reports the requested one in `provenance.config.noiseModel`, sets `provenance.noiseModelMixed`, and lists every member's model in `provenance.sourceNoiseModels`. The historical simulation's [preprocessHomer.m](src/+ssdot/+io/preprocessHomer.m) takes `cfg.lowPassHz` (default 0.5) instead.
 - **A `.cfg` in the dataset folder** is mentioned when the dataset opens, but never applied silently.
 - **Time:** about 13 s per recording the first time, mostly motion correction. Each parallel worker needs about 1.5 GB of memory. ds007420's 36 recordings take about 3.5 minutes on 3 workers; later openings read the cache.
 - **Equivalence:** the app's processing reproduces ST001's stored Homer3 results to rounding error (about 1e-13), and parallel processing matches serial.
@@ -180,6 +181,7 @@ flowchart LR
 
 - **Precision:** double precision, the configured regularization objective and full spatial resolution.
 - **Verification:** a result that does not match the uncompressed objective within a data-scaled roundoff bound is rejected ([verifyObjectiveAgreement.m](src/+ssdot/+recon/verifyObjectiveAgreement.m)).
+- **Noise model (method E, research option):** `noiseModel` "ar" solves twice. The first solve's time-domain residual gives each channel and wavelength an AR filter, with order 1–20 chosen by BIC ([arWhiten.m](src/+ssdot/+recon/arWhiten.m), [arFilter.m](src/+ssdot/+recon/arFilter.m)). The data, design and nuisance columns are filtered with it, the first 20 samples are dropped, and the whitened system is compressed per channel and solved again ([compressWhitened.m](src/+ssdot/+recon/compressWhitened.m)). The result is checked against the filtered uncompressed residual, not against the unwhitened objective. It needs standard regularization, works with either penalty scaling, and expects data without the 0.5 Hz low-pass, so recordings already low-pass filtered use white noise (the Settings tab says how many). The diagnostics report the AR orders (median and maximum). A recording shorter than the AR fit needs (41 samples) uses white noise instead of failing; `noiseModelUsed` and `noiseModelShortFallback` in the diagnostics say so. The default `"white"` is the paper's model.
 - **Defaults:** every value is a setting, and each default reproduces the original implementation ([defaultConfig.m](src/+ssdot/+app/defaultConfig.m)):
   - brain and scalp log10 sensitivity thresholds of −2;
   - normalization damping of 0.1;
@@ -292,7 +294,7 @@ Settings apply to the whole workspace and are remembered between sessions. **Sav
 | Section | Controls |
 | --- | --- |
 | **Processing** | The Homer3 steps for SNIRF recordings, one row per parameter, kept at full precision. **Load Homer3 configuration...** and **Save as Homer3 configuration...** read and write `.cfg` files. These steps don't affect datasets with stored Homer3 results. |
-| **Reconstruction** | Kernel spacing (sampling thresholds) and widths (sigma), sensitivity thresholds, long/short channel separations, drift order, alpha, beta, regularization (standard or noise weighted), penalty scaling (separate brain and scalp penalties, the default and an improvement not in the paper, or the paper's single image penalty), spatial normalization and damping, map time point, temporal range and basis parameters |
+| **Reconstruction** | Kernel spacing (sampling thresholds) and widths (sigma), sensitivity thresholds, long/short channel separations, drift order, alpha, beta, regularization (standard or noise weighted), penalty scaling (separate brain and scalp penalties, the default and an improvement not in the paper, or the paper's single image penalty), noise model (AR prewhitening, the default and an improvement not in the paper that needs the low-pass off, or the paper's white noise), spatial normalization and damping, map time point, temporal range and basis parameters |
 | **Averages** | Whether to average at all |
 | **Model inputs** | Atlas file and forward-model folder (default: the opened dataset) |
 | **ROI** | ROI signal (HbO increase or HbR decrease), ROI and non-ROI fractions of the peak, exclusion distance. A change recalculates ROIs without reconstructing. |
@@ -569,20 +571,20 @@ results = runtests("tests", "IncludeSubfolders", true);
 assertSuccess(results);
 ```
 
-The 45 tests take about a minute. About 18 s of that is the Homer3 equivalence test, and the first run in a new MATLAB session also pays for graphics start-up. They don't need the professor's repository: its temporal reference is stored in `tests/fixtures`.
+The 59 tests take about a minute. About 18 s of that is the Homer3 equivalence test, and the first run in a new MATLAB session also pays for graphics start-up. They don't need the professor's repository: its temporal reference is stored in `tests/fixtures`.
 
 | File | Tests | Checks |
 | --- | ---: | --- |
-| [testCompression.m](tests/testCompression.m) | 13 | Compressed solver vs a direct least-squares solution of the physical model; block penalty scaling vs a reference solve |
+| [testCompression.m](tests/testCompression.m) | 20 | Compressed solver vs a direct least-squares solution of the physical model; block penalty scaling vs a reference solve; AR prewhitening (identity filters, AR(1) recovery, poles kept inside the unit circle, end-to-end) |
 | [testNumerics.m](tests/testNumerics.m) | 4 | Gaussian kernels, concentration recovery, noise weights, mask and projection |
 | [testNormalization.m](tests/testNormalization.m) | 1 | Per-wavelength normalization and output scaling |
 | [testReference.m](tests/testReference.m) | 2 | ST001 vs captured reference outputs |
 | [testConfigurableParameters.m](tests/testConfigurableParameters.m) | 6 | Former hard-coded values are settings with the original defaults; penalty scaling defaults to block (paperConfig keeps the paper's) and is validated |
-| [testHomerProcessing.m](tests/testHomerProcessing.m) | 4 | App processing vs ST001's stored Homer3 results; folder layouts, cache, parameter editing, `.cfg` round trip |
+| [testHomerProcessing.m](tests/testHomerProcessing.m) | 8 | App processing vs ST001's stored Homer3 results; folder layouts, cache, parameter editing, `.cfg` round trip, band-pass switch-off, low-pass detection of inputs (stream, stored results, intermediate variables, sample rate, optical data), reload of a reprocessed run's stored stream |
 | [testStatistics.m](tests/testStatistics.m) | 5 | t values, p values and corrections |
 | [testRoi.m](tests/testRoi.m) | 4 | ROI rules, mesh validation, distances, ROI files |
 | [testRuntime.m](tests/testRuntime.m) | 4 | Cache bounds, file hashes, retention, log cleanup |
-| [testWorkspace.m](tests/testWorkspace.m) | 2 | The window: layout, settings, averages with T/P maps, ROI rules |
+| [testWorkspace.m](tests/testWorkspace.m) | 5 | The window: layout, settings, averages with T/P maps, ROI rules, white noise for low-pass inputs, averages of mixed noise models, restored sessions keep the chosen noise model |
 | [fixtures/](tests/fixtures) | | `st001Baseline.mat`, `professorTemporal.mat` (from [captureTestFixtures.m](research/captureTestFixtures.m)), `publicDataManifest.json` |
 
 **Not covered by the suite:**

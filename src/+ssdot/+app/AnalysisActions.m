@@ -50,6 +50,8 @@ classdef AnalysisActions < handle
 
             outcomes = struct('name', {}, 'status', {}, 'message', {}, 'reused', {}, 'roiCounts', {});
             cancelled = false;
+            whiteNoiseCount = 0;
+            completedCount = 0;
             for position = 1:count
                 controller.progress.recordingPosition = position;
                 state = workspace.stateFor(order(position));
@@ -64,6 +66,19 @@ classdef AnalysisActions < handle
                     workspace.markNotRun(order(position + 1:end));
                     break;
                 end
+                if state.status == "Completed"
+                    completedCount = completedCount + 1;
+                    whiteNoiseCount = whiteNoiseCount + workspace.usesWhiteNoiseInstead(state);
+                end
+            end
+
+            % The AR noise models need unfiltered data: recordings whose input is already low-pass filtered use
+            % white noise. Counted over the completed recordings from the configuration each was analysed with, which
+            % the input checks may have changed after reloading a reprocessed recording.
+            if whiteNoiseCount > 0
+                controller.log(sprintf(['White noise used for %d of %d recording(s): their input is already ' ...
+                    'low-pass filtered, and the AR noise models need unfiltered data.'], ...
+                    whiteNoiseCount, completedCount));
             end
 
             averages = 0;

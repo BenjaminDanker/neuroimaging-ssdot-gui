@@ -36,7 +36,13 @@ function procData = preprocessHomer(file, matFile, cfg)
     end
 
     dod = hmrR_MotionCorrectSplineSG(dod, mlActAuto, 0.99, 10, 1);
-    dod = hmrR_BandpassFilt(dod, 0, 0.5);
+    % The historical 0-0.5 Hz band-pass. cfg.lowPassHz = 0 skips its low-pass, as a Settings > Processing lpf
+    % of 0 does.
+    lowPassHz = 0.5;
+    if isfield(cfg, 'lowPassHz')
+        lowPassHz = cfg.lowPassHz;
+    end
+    dod = hmrR_BandpassFilt(dod, 0, lowPassHz);
     [tIncAuto, ~] = hmrR_MotionArtifactByChannel(dod, probe, mlActMan, mlActAuto, tIncMan, 0.5, 1, 20, 5);
     [stim, ~] = hmrR_StimRejection(dod, stim, tIncAuto, tIncMan, cfg.trange);
     dc = hmrR_OD2Conc(dod, probe, [6 6]);

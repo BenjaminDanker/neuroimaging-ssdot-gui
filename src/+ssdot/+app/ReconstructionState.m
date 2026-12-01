@@ -2,6 +2,8 @@ classdef ReconstructionState < handle
     %RECONSTRUCTIONSTATE Per-node application state, never a numerical-function input.
     properties
         config = ssdot.app.defaultConfig()
+        % The noise model the user chose; config.noiseModel is "white" when the input is already low-pass filtered.
+        requestedNoiseModel = ""
         datasetRoot = ""
         nodeName = ""
         node = []
@@ -75,7 +77,7 @@ classdef ReconstructionState < handle
             end
 
             if changed(previous, config, ["alpha", "beta", "regularization", "penaltyScaling", "device", ...
-                    "noiseVariance", "noise_variance", "normalMatrixLimitBytes", "mapTimePoint"])
+                    "noiseVariance", "noise_variance", "normalMatrixLimitBytes", "mapTimePoint", "noiseModel"])
                 obj.result = [];
             end
         end

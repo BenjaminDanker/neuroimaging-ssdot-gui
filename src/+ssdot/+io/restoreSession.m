@@ -54,7 +54,21 @@ function analysis = restoredRoiAnalysis(session, atlas)
 end
 
 function commitSession(state, session, atlas, rois, analysis)
+    % Checked before any state changes: a saved noise model must be valid with the saved settings.
+    % An empty one (a session restored from before the field existed) means none was saved.
+    requested = "";
+    if isfield(session, 'requestedNoiseModel')
+        requested = string(session.requestedNoiseModel);
+    end
+    assert(isscalar(requested), 'SSDOT:SessionFormat', 'The saved noise model must be a single value.');
+    if requested ~= ""
+        candidate = session.config;
+        candidate.noiseModel = requested;
+        ssdot.app.validateConfig(candidate);
+    end
+
     state.applyConfig(session.config);
+    state.requestedNoiseModel = requested;
     state.atlas = atlas;
     state.atlasFile = session.atlasFile;
     state.forwardFolder = session.forwardFolder;

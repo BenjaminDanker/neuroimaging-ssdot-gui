@@ -7,6 +7,9 @@ function diagnostic = diagnoseModels(prepared, result, options, folder, progress
         'This diagnostic protocol requires standard positive-alpha, beta-zero Research settings.');
     assert(~isfield(config, 'penaltyScaling') || string(config.penaltyScaling) == "image", ...
         'SSDOT:ValidationConfiguration', 'This diagnostic protocol requires the single image penalty.');
+    assert(~isfield(config, 'noiseModel') || string(config.noiseModel) == "white", ...
+        'SSDOT:ValidationConfiguration', ...
+        'This diagnostic protocol requires the white noise model (its comparison fits are not whitened).');
 
     progress("Compressing diagnostic design", 0, 1);
     factors = ssdot.recon.factorDesign(model, 'cpu');
